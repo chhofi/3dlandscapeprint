@@ -20,7 +20,7 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
     
     <!-- Polygon Clipping for boolean operations -->
-    <script src="https://unpkg.com/polygon-clipping@0.15.7/dist/polygon-clipping.umd.min.js"></script>
+    <script src="https://unpkg.com/clipper-lib@6.4.2/clipper.js"></script>
     
     <!-- Earcut for polygon triangulation -->
     <script src="https://unpkg.com/earcut@2.2.4/dist/earcut.min.js"></script>
@@ -53,6 +53,9 @@
             overflow: hidden;
         }
         
+        .advanced-content.flush .raised-only,
+        .advanced-content:not(.flush) .flush-only { display: none; }
+
         .app {
             display: grid;
             grid-template-columns: 1fr 400px;
@@ -737,7 +740,7 @@
                     Erweiterte Einstellungen
                 </button>
 
-                <div class="advanced-content" id="advancedContent">
+                <div class="advanced-content flush" id="advancedContent">
                 <div class="section">
                     <div class="section-title">Layer</div>
                     <div class="layers">
@@ -795,6 +798,19 @@
 
                 <div class="section">
                     <div class="section-title">Layer-Höhen</div>
+                    <label class="layer" style="margin-bottom:12px;">
+                        <input type="checkbox" id="flushMode" checked>
+                        <span class="layer-name">Bündige Oberfläche</span>
+                        <span class="layer-count">Nur Gebäude stehen vor</span>
+                        <div class="layer-check">✓</div>
+                    </label>
+                    <div class="slider-row flush-only">
+                        <div class="slider-header">
+                            <span>Farbschicht</span>
+                            <span class="slider-value" id="valHeightFlush">0.6mm</span>
+                        </div>
+                        <input type="range" id="sliderHeightFlush" min="0.2" max="2" step="0.1" value="0.6">
+                    </div>
                     <div class="slider-row">
                         <div class="slider-header">
                             <span>Gebäude</span>
@@ -802,21 +818,21 @@
                         </div>
                         <input type="range" id="sliderHeightBuildings" min="0.5" max="3" step="0.1" value="1">
                     </div>
-                    <div class="slider-row">
+                    <div class="slider-row raised-only">
                         <div class="slider-header">
                             <span>Straßen</span>
                             <span class="slider-value" id="valHeightRoads">0.8mm</span>
                         </div>
                         <input type="range" id="sliderHeightRoads" min="0.2" max="2" step="0.1" value="0.8">
                     </div>
-                    <div class="slider-row">
+                    <div class="slider-row raised-only">
                         <div class="slider-header">
                             <span>Grünflächen</span>
                             <span class="slider-value" id="valHeightGreen">0.4mm</span>
                         </div>
                         <input type="range" id="sliderHeightGreen" min="0.1" max="1" step="0.1" value="0.4">
                     </div>
-                    <div class="slider-row">
+                    <div class="slider-row raised-only">
                         <div class="slider-header">
                             <span>Wasser</span>
                             <span class="slider-value" id="valHeightWater">0.2mm</span>
@@ -915,7 +931,7 @@
         let MAPBOX_TOKEN = localStorage.getItem('mapbox_token') || '';
 
         const METERS_PER_DEG = 111000;
-        const LANDUSE_DEPTH = 0.6; // mm - 3 layers at 0.2mm
+        const GROUND_LAYER = 0.6; // mm - thickness of ground and landuse when the surface is not flush
 
         const COLORS = {
             buildings: { r: 1.0, g: 0.42, b: 0.42, hex: 0xff6b6b },
@@ -975,44 +991,47 @@
                    inner.south >= outer.south && inner.north <= outer.north;
         }
 
-        // polygon-clipping can hang on nearly degenerate input. Snapping all coordinates to a
-        // 1e-7 degree grid (~1 cm, far below print resolution) before every operation avoids that.
-        const SNAP = 1e7;
-        function snapGeom(g) {
-            return typeof g[0] === 'number'
-                ? [Math.round(g[0] * SNAP) / SNAP, Math.round(g[1] * SNAP) / SNAP]
-                : g.map(snapGeom);
-        }
+        // Boolean operations use Clipper, which works on integers: 1e-7 degrees (~1 cm, far below
+        // print resolution). Areas may overlap each other or themselves; results never do.
+        const CLIP_SCALE = 1e7;
 
-        function clip(op, ...geoms) {
-            return polygonClipping[op](...geoms.map(snapGeom));
-        }
-
-        // Conversion to/from polygon-clipping format ([[x, y], ...] rings, lng/lat)
-        function coordsToRing(coords) {
-            const ring = coords.map(c => [c.lng, c.lat]);
-            if (ring.length) ring.push(ring[0].slice());
-            return ring;
-        }
-
-        function ringToCoords(ring) {
-            return openRing(ring.map(p => ({ lng: p[0], lat: p[1] })));
-        }
-
-        function areaToPC(area) {
-            return [coordsToRing(area.coords), ...(area.holes || []).map(coordsToRing)];
-        }
-
-        function pcToAreas(multiPolygon) {
-            const out = [];
-            for (const poly of multiPolygon || []) {
-                if (!poly.length) continue;
-                const coords = ringToCoords(poly[0]);
-                if (coords.length < 3) continue;
-                const holes = poly.slice(1).map(ringToCoords).filter(h => h.length >= 3);
-                out.push({ coords, holes });
+        function areasToPaths(areas) {
+            const paths = [];
+            for (const area of areas) {
+                [area.coords, ...(area.holes || [])].forEach((ring, i) => {
+                    if (ring.length < 3) return;
+                    const path = ring.map(c => ({ X: Math.round(c.lng * CLIP_SCALE), Y: Math.round(c.lat * CLIP_SCALE) }));
+                    // Outer rings counterclockwise, holes clockwise (non-zero fill rule)
+                    if (ClipperLib.Clipper.Orientation(path) !== (i === 0)) path.reverse();
+                    paths.push(path);
+                });
             }
-            return out;
+            return paths;
+        }
+
+        function clipAreas(op, subjects, clippers = []) {
+            if (!subjects.length) return [];
+            const { Clipper, ClipType, PolyType, PolyFillType, PolyTree, JS } = ClipperLib;
+            const clipper = new Clipper();
+            clipper.AddPaths(areasToPaths(subjects), PolyType.ptSubject, true);
+            clipper.AddPaths(areasToPaths(clippers), PolyType.ptClip, true);
+            const tree = new PolyTree();
+            clipper.Execute(ClipType[op], tree, PolyFillType.pftNonZero, PolyFillType.pftNonZero);
+            const toCoords = path => openRing(path.map(pt => ({ lng: pt.X / CLIP_SCALE, lat: pt.Y / CLIP_SCALE })));
+            return JS.PolyTreeToExPolygons(tree)
+                .map(poly => ({ coords: toCoords(poly.outer), holes: poly.holes.map(toCoords).filter(h => h.length >= 3) }))
+                .filter(area => area.coords.length >= 3);
+        }
+
+        const unionAreas = areas => clipAreas('ctUnion', areas);
+        const subtractAreas = (areas, clippers) => clipAreas('ctDifference', areas, clippers);
+
+        // Selection rectangle as an area
+        function boundsToArea({ west, east, south, north }) {
+            return {
+                coords: [{ lat: south, lng: west }, { lat: south, lng: east }, { lat: north, lng: east }, { lat: north, lng: west }],
+                holes: []
+            };
         }
 
         // Point-in-polygon test (ray casting algorithm)
@@ -1029,40 +1048,12 @@
             return inside;
         }
 
-        function pointInArea(lat, lng, area) {
-            if (!pointInRing(lat, lng, area.coords)) return false;
-            for (const hole of area.holes || []) {
-                if (pointInRing(lat, lng, hole)) return false;
-            }
-            return true;
-        }
-
-        // Areas with precomputed bounding boxes for fast repeated tests
-        function prepareAreas(areas) {
-            return areas.map(area => ({ area, bbox: coordsBBox(area.coords), pc: null }));
-        }
-
-        function pointInPreparedAreas(c, prepared) {
-            for (const p of prepared) {
-                if (c.lng < p.bbox.west || c.lng > p.bbox.east || c.lat < p.bbox.south || c.lat > p.bbox.north) continue;
-                if (pointInArea(c.lat, c.lng, p.area)) return true;
-            }
-            return false;
-        }
-
         // Clip an area (with holes, may be concave) to rectangular bounds
         function clipArea(area, bounds) {
             const bb = coordsBBox(area.coords);
             if (!bboxOverlap(bb, bounds)) return [];
             if (boundsContain(bounds, bb)) return [area];
-            const { west, east, south, north } = bounds;
-            const box = [[[west, south], [east, south], [east, north], [west, north], [west, south]]];
-            try {
-                return pcToAreas(clip('intersection', areaToPC(area), box));
-            } catch (e) {
-                console.warn('Clipping failed:', e);
-                return [];
-            }
+            return clipAreas('ctIntersection', [area], [boundsToArea(bounds)]);
         }
 
         // Clip a polyline to bounds. Returns the list of parts inside the bounds -
@@ -1115,34 +1106,6 @@
             return parts;
         }
 
-        // Insert points so that no line segment is longer than spacingM (real-world meters, 0 = off)
-        function densifyLine(coords, spacingM) {
-            const out = [];
-            for (let i = 0; i < coords.length - 1; i++) {
-                const curr = coords[i];
-                const next = coords[i + 1];
-                out.push(curr);
-                if (!spacingM) continue;
-                const cosLat = Math.cos(curr.lat * Math.PI / 180);
-                const dLat = (next.lat - curr.lat) * METERS_PER_DEG;
-                const dLng = (next.lng - curr.lng) * METERS_PER_DEG * cosLat;
-                const dist = Math.sqrt(dLat * dLat + dLng * dLng);
-                if (dist > spacingM) {
-                    const numSegments = Math.ceil(dist / spacingM);
-                    for (let j = 1; j < numSegments; j++) {
-                        const t = j / numSegments;
-                        out.push({
-                            lat: curr.lat + t * (next.lat - curr.lat),
-                            lng: curr.lng + t * (next.lng - curr.lng)
-                        });
-                    }
-                }
-            }
-            if (coords.length) out.push(coords[coords.length - 1]);
-            // Drop consecutive duplicates (zero-length segments)
-            return out.filter((c, i) => i === 0 || !nearlySame(c, out[i - 1]));
-        }
-
         // Convert a line with width (meters) to an area (for roads/waterways)
         function lineToPolygon(coords, width) {
             if (coords.length < 2) return null;
@@ -1170,150 +1133,6 @@
             }
 
             return { coords: [...left, ...right.reverse()], holes: [] };
-        }
-
-        // Prepare clipper areas once (bbox + polygon-clipping format)
-        function prepareClippers(areas) {
-            return areas.filter(a => a && a.coords.length >= 3)
-                .map(a => ({ bbox: coordsBBox(a.coords), pc: areaToPC(a) }));
-        }
-
-        function safeDifference(subject, clipperPCs) {
-            try {
-                return clip('difference', subject, ...clipperPCs);
-            } catch (e) {
-                // Fall back to one clipper at a time and skip the ones that break the library
-                let result = subject;
-                for (const c of clipperPCs) {
-                    try {
-                        result = clip('difference', result, c);
-                    } catch (e2) {
-                        console.warn('Boolean subtraction failed for one shape:', e2);
-                    }
-                    if (!result.length) break;
-                }
-                return result;
-            }
-        }
-
-        // polygon-clipping gets very slow with thousands of (overlapping) clippers in one
-        // operation, so large jobs are split into quadrants that only see the clippers nearby.
-        const MAX_CLIPPERS_PER_OP = 64;
-
-        function differenceTiled(subject, bbox, clippers, out, depth) {
-            const candidates = clippers.filter(c => bboxOverlap(bbox, c.bbox));
-            if (!candidates.length) {
-                out.push(subject);
-                return;
-            }
-            if (candidates.length <= MAX_CLIPPERS_PER_OP || depth >= 8) {
-                out.push(safeDifference(subject, candidates.map(c => c.pc)));
-                return;
-            }
-            const midX = (bbox.west + bbox.east) / 2, midY = (bbox.south + bbox.north) / 2;
-            const quadrants = [
-                { west: bbox.west, east: midX, south: bbox.south, north: midY },
-                { west: midX, east: bbox.east, south: bbox.south, north: midY },
-                { west: bbox.west, east: midX, south: midY, north: bbox.north },
-                { west: midX, east: bbox.east, south: midY, north: bbox.north }
-            ];
-            for (const q of quadrants) {
-                const box = [[[q.west, q.south], [q.east, q.south], [q.east, q.north], [q.west, q.north], [q.west, q.south]]];
-                let part;
-                try {
-                    part = clip('intersection', subject, box);
-                } catch (e) {
-                    console.warn('Tiling failed:', e);
-                    continue;
-                }
-                if (part.length) differenceTiled(part, q, candidates, out, depth + 1);
-            }
-        }
-
-        // Subtract clipper areas (from prepareClippers) from each subject area; returns the remaining areas
-        function subtractAreas(subjects, clippers) {
-            const out = [];
-            for (const subject of subjects) {
-                if (!subject || subject.coords.length < 3) continue;
-                const bbox = coordsBBox(subject.coords);
-                if (!clippers.some(c => bboxOverlap(bbox, c.bbox))) {
-                    out.push(subject);
-                    continue;
-                }
-
-                const pieces = []; // multipolygons
-                differenceTiled([areaToPC(subject)], bbox, clippers, pieces, 0);
-
-                let result;
-                if (pieces.length === 1) {
-                    result = pieces[0];
-                } else {
-                    // Merge the tiles again (they share their cut edges exactly)
-                    try {
-                        result = clip('union', ...pieces);
-                    } catch (e) {
-                        console.warn('Merging tiles failed, keeping them separate:', e);
-                        result = pieces.flat();
-                    }
-                }
-                out.push(...pcToAreas(result));
-            }
-            return out;
-        }
-
-        // Union multiple areas into a non-overlapping set
-        function unionAreas(areas) {
-            areas = areas.filter(a => a && a.coords.length >= 3);
-            if (areas.length < 2) return areas;
-            try {
-                return pcToAreas(clip('union', ...areas.map(areaToPC)));
-            } catch (e) {
-                console.warn('Union failed, merging one by one:', e);
-                let result = [areaToPC(areas[0])];
-                for (let i = 1; i < areas.length; i++) {
-                    try {
-                        result = clip('union', result, areaToPC(areas[i]));
-                    } catch (e2) {
-                        console.warn('Union failed for polygon', i);
-                    }
-                }
-                return pcToAreas(result);
-            }
-        }
-
-        // Remove intersections between layers
-        // Priority: Buildings > Roads > Water > Green > Landuse
-        function processLayerIntersections(data) {
-            console.log('Processing layer intersections...');
-
-            const buildings = data.buildings;
-            const roadPolys = data.roads.map(r => lineToPolygon(r.coords, r.width)).filter(Boolean);
-            const waterwayPolys = data.waterways.map(w => lineToPolygon(w.coords, w.width)).filter(Boolean);
-
-            // Green areas: merge overlapping areas, then subtract buildings, roads and water
-            const green = unionAreas(data.greenAreas);
-            data.greenAreas = subtractAreas(green,
-                prepareClippers([...buildings, ...roadPolys, ...data.waterAreas, ...waterwayPolys]));
-
-            // Landuse: lowest priority, subtract everything above (including green).
-            // The holes of the green areas are buildings/roads/water, which are subtracted anyway,
-            // so only their outlines are needed (much faster than clippers with hundreds of holes).
-            const greenOutlines = data.greenAreas.map(g => ({ coords: g.coords, holes: [] }));
-            const landuse = unionAreas(data.landuseAreas);
-            data.landuseAreas = subtractAreas(landuse,
-                prepareClippers([...buildings, ...roadPolys, ...data.waterAreas, ...waterwayPolys, ...greenOutlines]));
-
-            // Water areas: merge, then subtract buildings and roads
-            const water = unionAreas(data.waterAreas);
-            data.waterAreas = subtractAreas(water, prepareClippers([...buildings, ...roadPolys]));
-
-            // Note: Roads, waterways, and greenways (lines) are kept as-is
-
-            console.log('Layer intersections processed:', {
-                greenAreas: data.greenAreas.length,
-                landuseAreas: data.landuseAreas.length,
-                waterAreas: data.waterAreas.length
-            });
         }
 
         // ========== STATE ==========
@@ -2258,9 +2077,6 @@
                 landuseAreas: rawData.landuseAreas.length
             });
 
-            // Process boolean operations to remove overlapping areas
-            processLayerIntersections(rawData);
-
             loadedBounds = bounds;
         }
 
@@ -2621,43 +2437,6 @@
             });
         }
 
-        // Closed ribbon along a polyline (roads, rivers, hedges): bottom follows baseAt, top is h above
-        function addRibbon(mesh, coords, project, halfW, baseAt, h) {
-            const n = coords.length;
-            if (n < 2) return;
-
-            const left = [], right = [], yBase = [];
-            for (let i = 0; i < n; i++) {
-                const p = project(coords[i]);
-                const pn = project(coords[Math.min(i + 1, n - 1)]);
-                const pp = project(coords[Math.max(i - 1, 0)]);
-
-                const dx = pn.x - pp.x, dz = pn.z - pp.z;
-                const len = Math.sqrt(dx * dx + dz * dz) || 1;
-                const ox = -dz / len * halfW, oz = dx / len * halfW;
-
-                left.push([p.x - ox, p.z - oz]);
-                right.push([p.x + ox, p.z + oz]);
-                yBase.push(baseAt(coords[i]));
-            }
-
-            const Lp = (i, y) => [left[i][0], y, left[i][1]];
-            const Rp = (i, y) => [right[i][0], y, right[i][1]];
-
-            for (let i = 0; i < n - 1; i++) {
-                const b0 = yBase[i], b1 = yBase[i + 1], t0 = b0 + h, t1 = b1 + h;
-                mesh.addQuad(Lp(i, t0), Rp(i, t0), Rp(i + 1, t1), Lp(i + 1, t1));       // top
-                mesh.addQuad(Lp(i, b0), Lp(i + 1, b1), Rp(i + 1, b1), Rp(i, b0));       // bottom
-                mesh.addQuad(Lp(i + 1, b1), Lp(i, b0), Lp(i, t0), Lp(i + 1, t1));       // left wall
-                mesh.addQuad(Rp(i, b0), Rp(i + 1, b1), Rp(i + 1, t1), Rp(i, t0));       // right wall
-            }
-
-            // End caps
-            const y0 = yBase[0], yLast = yBase[n - 1];
-            mesh.addQuad(Lp(0, y0), Rp(0, y0), Rp(0, y0 + h), Lp(0, y0 + h));
-            mesh.addQuad(Rp(n - 1, yLast), Lp(n - 1, yLast), Lp(n - 1, yLast + h), Rp(n - 1, yLast + h));
-        }
-
         // Base plate: flat padding ring around the terrain surface, built as one conforming
         // height field (the step between ring and terrain is a STEP-wide vertical strip).
         function addBase(mesh, layout, heights, baseTop, baseBottom) {
@@ -2737,6 +2516,49 @@
             };
         }
 
+        // Divide the model area into pieces that never overlap, using the printed line widths.
+        // Priority: buildings > roads > water > green > landuse > ground (everything left over).
+        let surfaceCache = null;
+        function getSurfaceParts(bounds, contentSf, minWallMm, layers) {
+            const key = JSON.stringify([bounds, contentSf, minWallMm, layers]);
+            if (surfaceCache && surfaceCache.data === modelData && surfaceCache.key === key) return surfaceCache.parts;
+            const t0 = performance.now();
+
+            const clipped = areas => areas.flatMap(a => clipArea(a, bounds));
+            const lines = items => items.flatMap(l => clipLine(l.coords, bounds)
+                .map(part => lineToPolygon(part, Math.max(l.width * contentSf, minWallMm) / contentSf)).filter(Boolean));
+
+            const sources = {
+                roads: layers.roads ? lines(modelData.roads) : [],
+                water: layers.water ? [...modelData.waterAreas, ...lines(modelData.waterways)] : [],
+                green: layers.green ? [...modelData.greenAreas, ...lines(modelData.greenways)] : [],
+                landuse: layers.landuse ? modelData.landuseAreas : [],
+                ground: [boundsToArea(bounds)]
+            };
+
+            const parts = { buildings: [] };
+            let taken = [];
+            if (layers.buildings) {
+                // Where buildings overlap, the taller one wins
+                for (const b of [...modelData.buildings].sort((a, b) => b.height - a.height)) {
+                    const bbox = coordsBBox(b.coords);
+                    const taller = parts.buildings.filter(o => bboxOverlap(o.bbox, bbox)).map(o => o.area);
+                    for (const area of subtractAreas(clipArea(b, bounds), taller)) {
+                        parts.buildings.push({ area, bbox: coordsBBox(area.coords), building: b });
+                    }
+                }
+                taken = unionAreas(parts.buildings.map(o => o.area));
+            }
+            for (const [name, areas] of Object.entries(sources)) {
+                const inside = clipped(unionAreas(areas));
+                parts[name] = subtractAreas(inside, taken);
+                taken = unionAreas([...taken, ...inside]);
+            }
+            console.log('Surface divided in', Math.round(performance.now() - t0), 'ms');
+            surfaceCache = { data: modelData, key, parts };
+            return parts;
+        }
+
         function buildMeshes() {
             const layout = computeLayout();
             const { project, contentSf } = layout;
@@ -2765,7 +2587,6 @@
             // Terrain resolution: features are refined down to the size of one terrain grid cell
             const gs = 32;
             const maxEdge = terrainOn ? 2 * Math.min(layout.chw, layout.chd) / gs : 0; // mm
-            const lineSpacingM = maxEdge / contentSf;                                   // meters
 
             const meshes = {
                 base: new ManifoldMesh(),
@@ -2777,7 +2598,6 @@
             };
 
             // ===== BASE/TERRAIN =====
-            const landuseForCutout = terrainOn && landuseOn ? prepareAreas(modelData.landuseAreas) : [];
             const heights = [];
             for (let i = 0; i <= gs; i++) {
                 heights[i] = [];
@@ -2786,110 +2606,42 @@
                         lat: bounds.north - (bounds.north - bounds.south) * (i / gs),
                         lng: bounds.west + (bounds.east - bounds.west) * (j / gs)
                     };
-                    let y = surfaceAt(c);
-                    // Lower the terrain in landuse areas so the landuse inlay sits in a recess
-                    if (landuseForCutout.length && pointInPreparedAreas(c, landuseForCutout)) {
-                        y = Math.max(baseTop, y - LANDUSE_DEPTH);
-                    }
-                    heights[i][j] = y;
+                    heights[i][j] = surfaceAt(c);
                 }
             }
             addBase(meshes.base, layout, heights, baseTop, baseBottom);
 
+            const parts = getSurfaceParts(bounds, contentSf, minWallMm,
+                { buildings: buildingsOn, roads: roadsOn, water: waterOn, green: greenOn, landuse: landuseOn });
+
+            // ===== SURFACE =====
+            // One layer on the terrain, divided between all surface types. Flush: all tops are level
+            // with each other. Otherwise roads, green and water rise above ground and landuse.
+            const flush = on('flushMode');
+            const layerHeight = flush ? val('sliderHeightFlush') : GROUND_LAYER;
+            const raise = flush ? {} : {
+                roads: Math.max(heightRoads, minWallMm),
+                green: Math.max(heightGreen, minWallMm),
+                water: Math.max(heightWater, minWallMm)
+            };
+            for (const name of ['roads', 'water', 'green', 'landuse', 'ground']) {
+                const mesh = name === 'ground' ? meshes.base : meshes[name];
+                const h = layerHeight + (raise[name] || 0);
+                // The ground has the color of the base and reaches slightly into it, so both fuse
+                const sink = name === 'ground' ? Math.min(0.1, baseThickness / 2) : 0;
+                for (const area of parts[name]) {
+                    mesh.nextShape();
+                    addAreaSlab(mesh, area, project, c => surfaceAt(c) - sink, c => surfaceAt(c) + h, maxEdge);
+                }
+            }
+
             // ===== BUILDINGS =====
-            if (buildingsOn) {
-                for (const b of modelData.buildings) {
-                    for (const piece of clipArea(b, bounds)) {
-                        meshes.buildings.nextShape();
-                        // Flat roof above the highest terrain point of the footprint
-                        const ground = [piece.coords, ...piece.holes].flat().map(surfaceAt);
-                        const topY = Math.max(...ground) + Math.max(b.height * contentSf * heightBuildings, minWallMm);
-                        addAreaSlab(meshes.buildings, piece, project, surfaceAt, () => topY, maxEdge);
-                    }
-                }
-            }
-
-            // ===== ROADS =====
-            if (roadsOn) {
-                const h = Math.max(heightRoads, minWallMm);
-                for (const r of modelData.roads) {
-                    const halfW = Math.max(r.width * contentSf, minWallMm) / 2;
-                    for (const part of clipLine(r.coords, bounds)) {
-                        meshes.roads.nextShape();
-                        addRibbon(meshes.roads, densifyLine(part, lineSpacingM), project, halfW, surfaceAt, h);
-                    }
-                }
-            }
-
-            // Waterways with their printed width (at least min. wall) - cut out of green areas
-            const waterwayCuts = waterOn
-                ? modelData.waterways.map(w => lineToPolygon(w.coords, Math.max(w.width * contentSf, minWallMm) / contentSf)).filter(Boolean)
-                : [];
-
-            // ===== GREEN AREAS =====
-            if (greenOn) {
-                const h = Math.max(heightGreen, minWallMm);
-                const cuts = prepareClippers(waterwayCuts);
-                for (const g of modelData.greenAreas) {
-                    for (const piece of subtractAreas(clipArea(g, bounds), cuts)) {
-                        meshes.green.nextShape();
-                        addAreaSlab(meshes.green, piece, project, surfaceAt, c => surfaceAt(c) + h, maxEdge);
-                    }
-                }
-
-                // Linear greenways (hedges, tree rows, grass strips) - skip the parts in water
-                const water = waterOn ? prepareAreas([...modelData.waterAreas, ...waterwayCuts]) : [];
-                for (const g of modelData.greenways) {
-                    const halfW = Math.max(g.width * contentSf, minWallMm) / 2;
-                    for (const part of clipLine(g.coords, bounds)) {
-                        const pts = densifyLine(part, water.length ? Math.min(10, lineSpacingM || 10) : lineSpacingM);
-                        const wet = pts.map(c => water.length > 0 && pointInPreparedAreas(c, water));
-                        let run = [];
-                        const flush = () => {
-                            if (run.length >= 2) {
-                                meshes.green.nextShape();
-                                addRibbon(meshes.green, run, project, halfW, surfaceAt, h);
-                            }
-                            run = [];
-                        };
-                        for (let i = 0; i < pts.length; i++) {
-                            // A segment is dropped when both its ends are in water
-                            if (i > 0 && wet[i] && wet[i - 1]) flush();
-                            run.push(pts[i]);
-                        }
-                        flush();
-                    }
-                }
-            }
-
-            // ===== FLAT LANDUSE AREAS (Residential, Retail, Commercial, Industrial) =====
-            // Inlay: top at the terrain surface, bottom LANDUSE_DEPTH below (clamped to the base bottom)
-            if (landuseOn) {
-                for (const area of modelData.landuseAreas) {
-                    for (const piece of clipArea(area, bounds)) {
-                        meshes.landuse.nextShape();
-                        addAreaSlab(meshes.landuse, piece, project,
-                            c => Math.max(baseBottom, surfaceAt(c) - LANDUSE_DEPTH), surfaceAt, maxEdge);
-                    }
-                }
-            }
-
-            // ===== WATER =====
-            if (waterOn) {
-                const h = Math.max(heightWater, minWallMm);
-                for (const w of modelData.waterAreas) {
-                    for (const piece of clipArea(w, bounds)) {
-                        meshes.water.nextShape();
-                        addAreaSlab(meshes.water, piece, project, surfaceAt, c => surfaceAt(c) + h, maxEdge);
-                    }
-                }
-                for (const w of modelData.waterways) {
-                    const halfW = Math.max(w.width * contentSf, minWallMm) / 2;
-                    for (const part of clipLine(w.coords, bounds)) {
-                        meshes.water.nextShape();
-                        addRibbon(meshes.water, densifyLine(part, lineSpacingM), project, halfW, surfaceAt, h);
-                    }
-                }
+            for (const { area, building } of parts.buildings) {
+                meshes.buildings.nextShape();
+                // Flat roof above the highest terrain point of the footprint
+                const ground = Math.max(...[area.coords, ...area.holes].flat().map(surfaceAt));
+                const topY = ground + layerHeight + Math.max(building.height * contentSf * heightBuildings, minWallMm);
+                addAreaSlab(meshes.buildings, area, project, surfaceAt, () => topY, maxEdge);
             }
 
             Object.values(meshes).forEach(m => m.finish());
@@ -3161,6 +2913,7 @@ ${buildXml}  </build>
                 ['sliderHeightRoads', 'valHeightRoads', 'mm'],
                 ['sliderHeightGreen', 'valHeightGreen', 'mm'],
                 ['sliderHeightWater', 'valHeightWater', 'mm'],
+                ['sliderHeightFlush', 'valHeightFlush', 'mm'],
                 ['sliderBase', 'valBase', 'mm'],
                 ['sliderModelSize', 'valModelSize', 'mm'],
                 ['sliderMinWall', 'valMinWall', 'mm'],
@@ -3213,6 +2966,12 @@ ${buildXml}  </build>
                     syncUrl();
                 };
             });
+
+            // Flush surface: one common layer thickness instead of separate heights
+            document.getElementById('flushMode').onchange = e => {
+                document.getElementById('advancedContent').classList.toggle('flush', e.target.checked);
+                if (selectedBounds) update3DPreview();
+            };
 
             // Layer toggles
             ['layerBuildings', 'layerRoads', 'layerWater', 'layerGreen', 'layerLanduse', 'layerTerrain', 'flatMode'].forEach(id => {
