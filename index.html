@@ -845,12 +845,19 @@
                         <span class="layer-count">Straßen, Wasser, Grün auf einer Höhe</span>
                         <div class="layer-check">✓</div>
                     </label>
-                    <div class="slider-row flush-only">
+                    <div class="slider-row">
+                        <div class="slider-header">
+                            <span>Schichthöhe im Slicer</span>
+                            <span class="slider-value" id="valPrintLayer">0.16mm</span>
+                        </div>
+                        <input type="range" id="sliderPrintLayer" min="0.08" max="0.28" step="0.02" value="0.16">
+                    </div>
+                    <div class="slider-row">
                         <div class="slider-header">
                             <span>Farbschicht</span>
-                            <span class="slider-value" id="valHeightFlush">0.6mm</span>
+                            <span class="slider-value" id="valColorLayers">2 Schichten</span>
                         </div>
-                        <input type="range" id="sliderHeightFlush" min="0.2" max="2" step="0.1" value="0.6">
+                        <input type="range" id="sliderColorLayers" min="1" max="6" step="1" value="2">
                     </div>
                     <div class="slider-row">
                         <div class="slider-header">
@@ -986,7 +993,7 @@
         const METERS_PER_DEG = 111000;
         const MIN_HEIGHT = 0.4; // mm - so low buildings and raised roads still get printed
         const NOZZLE_LINE = 0.42; // mm - narrower gaps and strips vanish in the slicer
-        const GROUND_LAYER = 0.6; // mm - thickness of ground and landuse when the surface is not flush
+        const SURFACE_SINK = 0.02; // mm - the surface layer reaches this far into the base, so both fuse
 
         const COLORS = {
             buildings: { r: 1.0, g: 0.42, b: 0.42, hex: 0xff6b6b },
@@ -2785,7 +2792,8 @@
         // edges of the final triangulation, so the shell stays watertight.
         // `creases` are functions giving the signed distance (mm) of a point to a straight line;
         // triangles are cut along these lines, so ridges and hips become edges of the mesh.
-        function addAreaSlab(mesh, area, project, bottomAt, topAt, maxEdge = 0, creases = []) {
+        // `grid` (see terrainGrid) cuts them along the triangles of the base.
+        function addAreaSlab(mesh, area, project, bottomAt, topAt, maxEdge = 0, creases = [], grid = null) {
             const rings = [area.coords, ...(area.holes || [])].filter(r => r.length >= 3);
             if (!rings.length || rings[0] !== area.coords) return;
 
@@ -2817,36 +2825,48 @@
             }
             if (signedArea > 0) tris = tris.map(([a, b, c]) => [a, c, b]);
 
-            for (const distance of creases) {
-                const d = [];
-                const dist = i => d[i] ??= (x => Math.abs(x) < 1e-3 ? 0 : x)(distance(verts[i]));
+            // Cut all triangles along the lines where `param` is an integer. Both triangles at an
+            // edge get the same cuts in the same order, so the mesh stays conforming.
+            const cutAlong = (param, tolerance, onlyZero) => {
+                const values = [];
+                const valueOf = i => values[i] ??= (v => Math.abs(v - Math.round(v)) < tolerance ? Math.round(v) : v)(param(verts[i]));
                 const cuts = new Map();
-                const cutEdge = (i1, i2) => {
-                    const key = i1 < i2 ? `${i1}-${i2}` : `${i2}-${i1}`;
+                const cutEdge = (i1, i2, line) => {
+                    const [a, b] = i1 < i2 ? [i1, i2] : [i2, i1];
+                    const key = `${a}-${b}-${line}`;
                     if (!cuts.has(key)) {
-                        const [a, b] = i1 < i2 ? [i1, i2] : [i2, i1];
-                        const t = dist(a) / (dist(a) - dist(b));
+                        const t = (line - valueOf(a)) / (valueOf(b) - valueOf(a));
                         const mix = k => verts[a][k] + t * (verts[b][k] - verts[a][k]);
                         verts.push({ x: mix('x'), z: mix('z'), lat: mix('lat'), lng: mix('lng') });
-                        d[verts.length - 1] = 0;
+                        values[verts.length - 1] = line;
                         cuts.set(key, verts.length - 1);
                     }
                     return cuts.get(key);
                 };
-                tris = tris.flatMap(tri => {
-                    const side = tri.map(i => Math.sign(dist(i)));
-                    if (!side.includes(1) || !side.includes(-1)) return [tri];
+                const done = [], open = tris.reverse();
+                while (open.length) {
+                    const tri = open.pop(), v = tri.map(valueOf);
+                    const line = onlyZero ? 0 : Math.floor(Math.min(...v)) + 1; // the lowest line inside
+                    const side = v.map(value => Math.sign(value - line));
+                    if (!side.includes(1) || !side.includes(-1)) {
+                        done.push(tri);
+                        continue;
+                    }
                     // Rotate so that the first corner is alone on its side (or the one on the line)
                     const r = side.includes(0) ? side.indexOf(0) : side.findIndex((v, k) => side.filter(o => o === v).length === 1);
                     const [a, b, c] = [tri[r], tri[(r + 1) % 3], tri[(r + 2) % 3]];
                     if (side.includes(0)) {
-                        const m = cutEdge(b, c);
-                        return [[a, b, m], [a, m, c]];
+                        const m = cutEdge(b, c, line);
+                        open.push([a, b, m], [a, m, c]);
+                    } else {
+                        const ab = cutEdge(a, b, line), ac = cutEdge(a, c, line);
+                        open.push([a, ab, ac], [ab, b, c], [ab, c, ac]);
                     }
-                    const ab = cutEdge(a, b), ac = cutEdge(a, c);
-                    return [[a, ab, ac], [ab, b, c], [ab, c, ac]];
-                });
-            }
+                }
+                tris = done;
+            };
+            for (const distance of creases) cutAlong(distance, 1e-3, true);
+            if (grid) for (const param of grid.lines) cutAlong(param, 1e-4, false);
 
             // Split long edges for terrain following. The decision is made per edge, so both
             // triangles sharing an edge split it at the same midpoint and the mesh stays conforming.
@@ -2973,6 +2993,23 @@
                 mesh.addQuadFacing(bot(a, 0), bot(a + 1, 0), top(a + 1, 0), top(a, 0), [0, 0, -1]);
                 mesh.addQuadFacing(bot(a, nz), bot(a + 1, nz), top(a + 1, nz), top(a, nz), [0, 0, 1]);
             }
+        }
+
+        // The top of the base as a function: the same triangles as in addBase. `lines` are the cell
+        // borders and diagonals, as functions that are integers on these lines.
+        function terrainGrid(layout, heights) {
+            const gs = heights.length - 1;
+            const u = p => (p.x / layout.chw + 1) / 2 * gs, v = p => (p.z / layout.chd + 1) / 2 * gs;
+            const heightAt = p => {
+                const [pu, pv] = [u(p), v(p)].map(value => Math.max(0, Math.min(gs, value)));
+                const j = Math.min(gs - 1, Math.floor(pu)), i = Math.min(gs - 1, Math.floor(pv));
+                const fu = pu - j, fv = pv - i;
+                const h00 = heights[i][j], h11 = heights[i + 1][j + 1];
+                return fu >= fv
+                    ? h00 + fu * (heights[i][j + 1] - h00) + fv * (h11 - heights[i][j + 1])
+                    : h00 + fv * (heights[i + 1][j] - h00) + fu * (h11 - heights[i + 1][j]);
+            };
+            return { heightAt, lines: [u, v, p => u(p) - v(p)] };
         }
 
         // Print dimensions (mm) and the mapping from model coordinates to mm
@@ -3545,12 +3582,9 @@
             const baseBottom = -baseThickness;
             const bounds = selectedBounds; // model area in model coordinates
 
-            // Terrain surface height (mm) at a model coordinate
-            const surfaceAt = c => baseTop + (terrainOn ? Math.max(0, getElevationAt(c.lat, c.lng)) * contentSf : 0);
+            const terrainAt = c => baseTop + (terrainOn ? Math.max(0, getElevationAt(c.lat, c.lng)) * contentSf : 0);
 
-            // Terrain resolution: features are refined down to the size of one terrain grid cell
-            const gs = terrainDetail;
-            const maxEdge = terrainOn ? 2 * Math.min(layout.chw, layout.chd) / gs : 0; // mm
+            const gs = terrainOn ? terrainDetail : 1; // terrain cells per side
 
             const meshes = {
                 base: new ManifoldMesh(),
@@ -3571,26 +3605,26 @@
                         lat: bounds.north - (bounds.north - bounds.south) * (i / gs),
                         lng: bounds.west + (bounds.east - bounds.west) * (j / gs)
                     };
-                    heights[i][j] = surfaceAt(c);
+                    heights[i][j] = terrainAt(c);
                 }
             }
             addBase(meshes.base, layout, heights, baseTop, baseBottom);
 
-            // Everything on the terrain starts slightly below the lowest base height around it. Base and
-            // surface are triangulated differently, so equal heights would leave thin hollows in
-            // between, which the slicer reports as floating regions.
-            const sink = Math.min(0.1, baseThickness / 2);
+            // Height (mm) of the base at a model coordinate. Everything on the terrain uses exactly
+            // this surface: hollows in between would be reported as floating regions by the slicer.
+            const grid = terrainGrid(layout, heights);
+            const surfaceAt = c => grid.heightAt(project(c));
+            const bottomAt = c => surfaceAt(c) - SURFACE_SINK;
             const lowestBase = ({ west, east, south, north }) => {
                 const cell = (value, from, to) => Math.max(0, Math.min(gs - 1, Math.floor((value - from) / (to - from) * gs)));
                 let low = Infinity;
-                const i0 = cell(north, bounds.north, bounds.south) - 1, i1 = cell(south, bounds.north, bounds.south) + 2;
-                const j0 = cell(west, bounds.west, bounds.east) - 1, j1 = cell(east, bounds.west, bounds.east) + 2;
-                for (let i = Math.max(0, i0); i <= Math.min(gs, i1); i++) {
-                    for (let j = Math.max(0, j0); j <= Math.min(gs, j1); j++) low = Math.min(low, heights[i][j]);
+                for (let i = cell(north, bounds.north, bounds.south); i <= cell(south, bounds.north, bounds.south) + 1; i++) {
+                    for (let j = cell(west, bounds.west, bounds.east); j <= cell(east, bounds.west, bounds.east) + 1; j++) {
+                        low = Math.min(low, heights[i][j]);
+                    }
                 }
-                return low - sink;
+                return low - SURFACE_SINK;
             };
-            const bottomAt = c => lowestBase({ west: c.lng, east: c.lng, south: c.lat, north: c.lat });
 
             const parts = getSurfaceParts(bounds, contentSf, minWallMm,
                 { buildings: buildingsOn, roads: roadsOn, water: waterOn, green: greenOn, landuse: landuseOn, trees: on('layerTrees') });
@@ -3599,7 +3633,8 @@
             // One layer on the terrain, divided between all surface types. Flush: all tops are level
             // with each other. Otherwise roads, green and water rise above ground and landuse.
             const flush = on('flushMode');
-            const layerHeight = flush ? val('sliderHeightFlush') : GROUND_LAYER;
+            // Including the sink, so that every spot gets exactly the chosen number of printed layers
+            const layerHeight = val('sliderPrintLayer') * val('sliderColorLayers') - SURFACE_SINK;
             const raise = flush ? {} : {
                 roads: Math.max(heightRoads, MIN_HEIGHT),
                 green: Math.max(heightGreen, MIN_HEIGHT),
@@ -3610,7 +3645,7 @@
                 const h = layerHeight + (raise[name] || 0);
                 for (const area of parts[name]) {
                     mesh.nextShape();
-                    addAreaSlab(mesh, area, project, bottomAt, c => surfaceAt(c) + h, maxEdge);
+                    addAreaSlab(mesh, area, project, bottomAt, c => surfaceAt(c) + h, 0, [], grid);
                 }
             }
 
@@ -3623,8 +3658,7 @@
                 const topAt = c => ground + layerHeight + Math.max((shape.eaves + shape.rise(c)) * scale, MIN_HEIGHT);
                 const roofEdge = Math.max(shape.maxEdge * contentSf, 0.3);
                 addAreaSlab(meshes.buildings, area, project, bottomAt, topAt,
-                    maxEdge ? Math.min(maxEdge, roofEdge) : (isFinite(roofEdge) ? roofEdge : 0),
-                    shape.creases.map(distance => v => distance(v) * contentSf));
+                    isFinite(roofEdge) ? roofEdge : 0, shape.creases.map(distance => v => distance(v) * contentSf), grid);
             }
 
             for (const { solid } of parts.solids) {
@@ -3637,7 +3671,7 @@
                 meshes.buildings.nextShape();
                 const base = Math.min(...solid.groundVerts.map(i => surfaceAt(solid.verts[i])));
                 addAreaSlab(meshes.buildings, area, project, bottomAt, c => Math.max(
-                    base + layerHeight + (zAt(c) - solid.ground) * contentSf * heightBuildings, surfaceAt(c) + layerHeight + MIN_HEIGHT), maxEdge);
+                    base + layerHeight + (zAt(c) - solid.ground) * contentSf * heightBuildings, surfaceAt(c) + layerHeight + MIN_HEIGHT), 0, [], grid);
             }
 
             // ===== TREES =====
@@ -3923,7 +3957,8 @@ ${buildXml}  </build>
                 ['sliderHeightGreen', 'valHeightGreen', 'mm'],
                 ['sliderHeightWater', 'valHeightWater', 'mm'],
                 ['sliderTreeSize', 'valTreeSize', 'x'],
-                ['sliderHeightFlush', 'valHeightFlush', 'mm'],
+                ['sliderPrintLayer', 'valPrintLayer', 'mm'],
+                ['sliderColorLayers', 'valColorLayers', ' Schichten'],
                 ['sliderBase', 'valBase', 'mm'],
                 ['sliderModelSize', 'valModelSize', 'mm'],
                 ['sliderMinWall', 'valMinWall', 'mm'],
