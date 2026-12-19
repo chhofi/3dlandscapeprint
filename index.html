@@ -751,10 +751,10 @@
                         <button class="frame-btn" id="frameFree" data-w="0" data-h="0">Frei</button>
                     </div>
                     <div class="custom-size" id="customSize" style="display:none;">
-                        <input type="number" id="customW" min="20" max="1000" step="1" placeholder="Breite (auto)" aria-label="Breite in mm">
+                        <input type="text" inputmode="decimal" autocomplete="off" id="customW" placeholder="Breite (auto)" aria-label="Breite in cm">
                         <span>×</span>
-                        <input type="number" id="customH" min="20" max="1000" step="1" placeholder="Höhe (auto)" aria-label="Höhe in mm">
-                        <span>mm</span>
+                        <input type="text" inputmode="decimal" autocomplete="off" id="customH" placeholder="Höhe (auto)" aria-label="Höhe in cm">
+                        <span>cm</span>
                     </div>
                     <div class="slider-row" id="freeSizeRow" style="display:none;">
                         <div class="slider-header">
@@ -764,7 +764,7 @@
                         <input type="range" id="sliderModelSize" min="50" max="300" step="10" value="100">
                     </div>
                     <div class="frame-size-display" id="frameSizeDisplay">
-                        <span id="frameSizeText">180 × 130 mm</span>
+                        <span id="frameSizeText">18 × 13 cm</span>
                     </div>
                 </div>
 
@@ -1409,8 +1409,8 @@
         // Aspect ratio (width/height) of the printable content area of the active frame preset
         function getFrameAspectRatio() {
             const activeBtn = document.querySelector('.frame-btn.active');
-            const w = parseInt(activeBtn?.dataset.w || 0);
-            const h = parseInt(activeBtn?.dataset.h || 0);
+            const w = parseFloat(activeBtn?.dataset.w || 0);
+            const h = parseFloat(activeBtn?.dataset.h || 0);
             if (w > 0 && h > 0) {
                 const paddingMm = parseFloat(document.getElementById('sliderPadding').value);
                 const pad = Math.min(paddingMm, Math.min(w, h) * 0.45);
@@ -1419,17 +1419,22 @@
             return null;  // Free mode - no constraint
         }
 
-        // Own frame size (mm) of the free format; a missing value follows from the drawn shape
+        const formatCm = mm => String(mm / 10).replace('.', ',');
+
+        // Own frame size of the free format, entered in cm and kept in mm; a missing value follows from the drawn shape
         function readCustomSize() {
             const [w, h] = ['customW', 'customH'].map(id => {
                 const input = document.getElementById(id);
-                const value = Math.round(parseFloat(input.value));
+                const value = parseFloat(input.value.trim().replace(',', '.'));
                 if (!(value > 0)) {
                     input.value = '';
                     return 0;
                 }
-                input.value = Math.max(+input.min, Math.min(+input.max, value));
-                return +input.value;
+                // More than 1 m cannot be meant, so larger numbers are read as mm
+                const mm = Math.round((value > 100 ? value : value * 10) * 10) / 10;
+                const size = Math.max(20, Math.min(1000, mm));
+                input.value = formatCm(size);
+                return size;
             });
             const free = document.getElementById('frameFree');
             free.dataset.w = w;
@@ -1704,12 +1709,12 @@
                 const params = urlParams;
                 const frameBtn = [...document.querySelectorAll('.frame-btn')]
                     .find(btn => `${btn.dataset.w}x${btn.dataset.h}` === params.get('f'));
-                const customSize = /^(\d+)x(\d+)$/.exec(params.get('f') || '');
+                const customSize = /^(\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)$/.exec(params.get('f') || '');
                 if (frameBtn) {
                     frameBtn.click();
                 } else if (customSize) {
-                    document.getElementById('customW').value = customSize[1];
-                    document.getElementById('customH').value = customSize[2];
+                    document.getElementById('customW').value = formatCm(+customSize[1]);
+                    document.getElementById('customH').value = formatCm(+customSize[2]);
                     readCustomSize();
                     document.getElementById('frameFree').click();
                 }
@@ -2928,8 +2933,8 @@
 
             const paddingMm = parseFloat(document.getElementById('sliderPadding').value);
             const activeFrameBtn = document.querySelector('.frame-btn.active');
-            const frameW = parseInt(activeFrameBtn?.dataset.w || 0);
-            const frameH = parseInt(activeFrameBtn?.dataset.h || 0);
+            const frameW = parseFloat(activeFrameBtn?.dataset.w || 0);
+            const frameH = parseFloat(activeFrameBtn?.dataset.h || 0);
 
             let width, depth, contentSf;
             if (frameW > 0 && frameH > 0) {
@@ -3842,14 +3847,14 @@ ${buildXml}  </build>
                     document.querySelectorAll('.frame-btn').forEach(b => b.classList.remove('active'));
                     btn.classList.add('active');
 
-                    const w = parseInt(btn.dataset.w);
-                    const h = parseInt(btn.dataset.h);
+                    const w = parseFloat(btn.dataset.w);
+                    const h = parseFloat(btn.dataset.h);
 
                     const isFree = btn.id === 'frameFree';
                     document.getElementById('customSize').style.display = isFree ? 'flex' : 'none';
                     document.getElementById('freeSizeRow').style.display = isFree && !w && !h ? 'block' : 'none';
                     document.getElementById('frameSizeDisplay').style.display = isFree ? 'none' : 'block';
-                    document.getElementById('frameSizeText').textContent = `${w} × ${h} mm`;
+                    document.getElementById('frameSizeText').textContent = `${formatCm(w)} × ${formatCm(h)} cm`;
 
                     if (!wasActive && selectedBounds) {
                         if (isFree) {
@@ -3859,7 +3864,7 @@ ${buildXml}  </build>
                             // Clear existing selection when changing frame format (aspect ratio changes)
                             draw.deleteAll();
                             onDrawDelete();
-                            setStatus(`Rahmen ${w}×${h}mm gewählt. Bitte neu zeichnen.`, '');
+                            setStatus(`Rahmen ${formatCm(w)} × ${formatCm(h)} cm gewählt. Bitte neu zeichnen.`, '');
                         }
                     }
                     syncUrl();
