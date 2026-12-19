@@ -1318,6 +1318,8 @@
 
         // ========== STATE ==========
         let map, draw;
+        let satelliteOn = false;     // basemap: satellite instead of dark
+        let urlSyncReady = false;    // address bar may be updated (initial state restored)
         let selectedBounds = null;   // drawn selection rectangle (unrotated)
         let rotationDeg = 0;         // clockwise rotation of the model area around the selection center
         const emptyData = () => ({ buildings: [], roads: [], waterAreas: [], waterways: [], greenAreas: [], greenways: [], landuseAreas: [] });
@@ -1413,6 +1415,38 @@
         function saveSelection() {
             if (!selectedBounds) return;
             localStorage.setItem('selection_bounds', JSON.stringify({ ...selectedBounds, rotation: rotationDeg }));
+            syncUrl();
+        }
+
+        // Link to the current view: map position, basemap, frame format and selection (never the token)
+        function buildShareUrl() {
+            const url = new URL(window.location.href.split(/[?#]/)[0]);
+            const set = (key, value) => url.searchParams.set(key, value);
+            const center = map.getCenter();
+            set('lat', center.lat.toFixed(6));
+            set('lng', center.lng.toFixed(6));
+            set('z', map.getZoom().toFixed(2));
+            if (Math.round(map.getBearing())) set('b', String(Math.round(map.getBearing())));
+            if (Math.round(map.getPitch())) set('p', String(Math.round(map.getPitch())));
+            set('map', satelliteOn ? 'satellite' : 'dark');
+            const frame = document.querySelector('.frame-btn.active');
+            if (frame) set('f', `${frame.dataset.w}x${frame.dataset.h}`);
+            if (selectedBounds) {
+                set('s', selectedBounds.south.toFixed(6));
+                set('w', selectedBounds.west.toFixed(6));
+                set('n', selectedBounds.north.toFixed(6));
+                set('e', selectedBounds.east.toFixed(6));
+                if (rotationDeg) set('r', String(rotationDeg));
+            }
+            return url.toString();
+        }
+
+        // Keep the address bar shareable. Off until the initial state has been restored from the URL.
+        function syncUrl() {
+            if (!urlSyncReady) return;
+            try {
+                history.replaceState(null, '', buildShareUrl());
+            } catch (e) {} // e.g. opened via file:// or rate-limited by the browser
         }
 
         function setRotation(deg) {
@@ -1472,16 +1506,19 @@
 
             const urlParams = new URLSearchParams(window.location.search);
             const savedView = JSON.parse(localStorage.getItem('map_view') || 'null');
-            const initLat = parseFloat(urlParams.get('lat')) || savedView?.lat || 51.1657;
-            const initLng = parseFloat(urlParams.get('lng')) || savedView?.lng || 10.4515;
-            const initZoom = parseFloat(urlParams.get('z')) || savedView?.zoom || 5;
+            // A link with a position describes the whole view; local leftovers must not mix into it
+            const urlHasView = ['lat', 'lng', 'z'].every(k => Number.isFinite(parseFloat(urlParams.get(k))));
+            const initLat = urlHasView ? parseFloat(urlParams.get('lat')) : savedView?.lat || 51.1657;
+            const initLng = urlHasView ? parseFloat(urlParams.get('lng')) : savedView?.lng || 10.4515;
+            const initZoom = urlHasView ? parseFloat(urlParams.get('z')) : savedView?.zoom || 5;
 
             map = new mapboxgl.Map({
                 container: 'map',
                 style: 'mapbox://styles/mapbox/dark-v11',
                 center: [initLng, initLat],
                 zoom: initZoom,
-                pitch: 0
+                bearing: parseFloat(urlParams.get('b')) || 0,
+                pitch: parseFloat(urlParams.get('p')) || 0
             });
 
             map.addControl(new mapboxgl.NavigationControl(), 'top-right');
@@ -1489,6 +1526,7 @@
             map.on('moveend', () => {
                 const c = map.getCenter();
                 localStorage.setItem('map_view', JSON.stringify({ lat: c.lat, lng: c.lng, zoom: map.getZoom() }));
+                syncUrl();
             });
 
             // Calculate constrained end point based on aspect ratio
@@ -1594,6 +1632,39 @@
 
             map.addControl(draw, 'top-right');
 
+            // Basemap toggle (dark / satellite). Satellite is a raster layer inside the dark style,
+            // not a setStyle() call, so terrain, drawing and selection layers stay intact.
+            satelliteOn = (urlParams.get('map') || localStorage.getItem('map_basemap')) === 'satellite';
+            const basemapBtn = document.createElement('button');
+            basemapBtn.type = 'button';
+            basemapBtn.style.cssText = 'width:auto;padding:0 10px;font:600 12px "Space Grotesk",sans-serif;color:#0a0a0b;';
+
+            function applyBasemap() {
+                basemapBtn.textContent = satelliteOn ? 'Dunkel' : 'Satellit';
+                basemapBtn.title = satelliteOn ? 'Zur dunklen Karte wechseln' : 'Zur Satellitenansicht wechseln';
+                if (!map.getLayer('satellite')) return; // applied again once the map has loaded
+                map.setLayoutProperty('satellite', 'visibility', satelliteOn ? 'visible' : 'none');
+                map.setLayoutProperty('3d-buildings', 'visibility', satelliteOn ? 'none' : 'visible');
+            }
+
+            basemapBtn.onclick = () => {
+                satelliteOn = !satelliteOn;
+                localStorage.setItem('map_basemap', satelliteOn ? 'satellite' : 'dark');
+                applyBasemap();
+                syncUrl();
+            };
+            applyBasemap();
+
+            map.addControl({
+                onAdd() {
+                    this.container = document.createElement('div');
+                    this.container.className = 'mapboxgl-ctrl mapboxgl-ctrl-group';
+                    this.container.appendChild(basemapBtn);
+                    return this.container;
+                },
+                onRemove() { this.container.remove(); }
+            }, 'top-right');
+
             // Add custom rectangle button
             const drawBtn = document.createElement('button');
             drawBtn.className = 'mapbox-gl-draw_ctrl-draw-btn';
@@ -1642,6 +1713,17 @@
                     }
                 });
 
+                // Satellite imagery below the labels, so place and street names stay readable
+                map.addSource('satellite', { type: 'raster', url: 'mapbox://mapbox.satellite', tileSize: 256 });
+                const firstLabel = map.getStyle().layers.find(l => l.type === 'symbol');
+                map.addLayer({
+                    id: 'satellite',
+                    type: 'raster',
+                    source: 'satellite',
+                    layout: { visibility: 'none' }
+                }, firstLabel && firstLabel.id);
+                applyBasemap();
+
                 // Outline of the rotated model area
                 map.addSource('selection-rotated', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
                 map.addLayer({
@@ -1658,7 +1740,10 @@
                 });
 
                 // Restore selection from URL params or localStorage
-                const params = new URLSearchParams(window.location.search);
+                const params = urlParams;
+                const frameBtn = [...document.querySelectorAll('.frame-btn')]
+                    .find(btn => `${btn.dataset.w}x${btn.dataset.h}` === params.get('f'));
+                if (frameBtn) frameBtn.click();
                 let restored = null;
                 if (params.has('s') && params.has('w') && params.has('n') && params.has('e')) {
                     const b = {
@@ -1670,7 +1755,7 @@
                     };
                     if (![b.south, b.west, b.north, b.east].some(isNaN)) restored = b;
                 }
-                if (!restored) {
+                if (!restored && !urlHasView) {
                     try {
                         restored = JSON.parse(localStorage.getItem('selection_bounds') || 'null');
                     } catch (e) {}
@@ -1686,9 +1771,12 @@
                         },
                         properties: {}
                     });
-                    map.fitBounds([[w, s], [e, n]], { padding: 60 });
+                    if (!urlHasView) map.fitBounds([[w, s], [e, n]], { padding: 60 });
+                    urlSyncReady = true;
                     onDrawCreate();
                 }
+                urlSyncReady = true;
+                syncUrl();
             });
 
             map.on('draw.create', onDrawCreate);
@@ -1759,6 +1847,7 @@
         function onDrawDelete() {
             selectedBounds = null;
             localStorage.removeItem('selection_bounds');
+            syncUrl();
             resetModelState();
             updateSelectionOverlay();
             setStatus('Zeichne einen Bereich auf der Karte', '');
@@ -2924,19 +3013,7 @@ ${buildXml}  </build>
             // Share button
             document.getElementById('shareBtn').onclick = () => {
                 if (!selectedBounds) return;
-                const { west, east, south, north } = selectedBounds;
-                const center = [(south + north) / 2, (west + east) / 2];
-                const zoom = map.getZoom();
-                const url = new URL(window.location.href.split('?')[0]);
-                url.searchParams.set('lat', center[0].toFixed(6));
-                url.searchParams.set('lng', center[1].toFixed(6));
-                url.searchParams.set('z', zoom.toFixed(1));
-                url.searchParams.set('s', south.toFixed(6));
-                url.searchParams.set('w', west.toFixed(6));
-                url.searchParams.set('n', north.toFixed(6));
-                url.searchParams.set('e', east.toFixed(6));
-                if (rotationDeg) url.searchParams.set('r', String(rotationDeg));
-                const shareUrl = url.toString();
+                const shareUrl = buildShareUrl();
                 navigator.clipboard.writeText(shareUrl).then(() => {
                     const btn = document.getElementById('shareBtn');
                     const origSvg = btn.querySelector('svg').outerHTML;
@@ -3039,6 +3116,7 @@ ${buildXml}  </build>
                         const format = w === 0 ? 'Freies Format' : `Rahmen ${w}×${h}mm`;
                         setStatus(`${format} gewählt. Bitte neu zeichnen.`, '');
                     }
+                    syncUrl();
                 };
             });
 
