@@ -20,7 +20,7 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
     
     <!-- Polygon Clipping for boolean operations -->
-    <script src="https://unpkg.com/polygon-clipping@0.15.7/dist/polygon-clipping.umd.min.js"></script>
+    <script src="https://unpkg.com/clipper-lib@6.4.2/clipper.js"></script>
     
     <!-- Earcut for polygon triangulation -->
     <script src="https://unpkg.com/earcut@2.2.4/dist/earcut.min.js"></script>
@@ -53,6 +53,9 @@
             overflow: hidden;
         }
         
+        .advanced-content.flush .raised-only,
+        .advanced-content:not(.flush) .flush-only { display: none; }
+
         .app {
             display: grid;
             grid-template-columns: 1fr 400px;
@@ -229,6 +232,33 @@
             color: var(--accent);
         }
         
+        .custom-size {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 12px;
+            color: var(--text-secondary);
+            margin-bottom: 10px;
+        }
+
+        .custom-size input {
+            flex: 1;
+            min-width: 0;
+            padding: 10px;
+            background: var(--bg-tertiary);
+            border: 1px solid var(--border);
+            border-radius: 6px;
+            color: var(--text-primary);
+            font-family: inherit;
+            font-size: 13px;
+            text-align: center;
+        }
+
+        .custom-size input:focus {
+            outline: none;
+            border-color: var(--accent);
+        }
+
         /* Status */
         .status {
             background: var(--bg-tertiary);
@@ -718,7 +748,13 @@
                         <button class="frame-btn" data-w="130" data-h="180">13×18</button>
                         <button class="frame-btn" data-w="150" data-h="100">15×10</button>
                         <button class="frame-btn" data-w="100" data-h="150">10×15</button>
-                        <button class="frame-btn" data-w="0" data-h="0">Frei</button>
+                        <button class="frame-btn" id="frameFree" data-w="0" data-h="0">Frei</button>
+                    </div>
+                    <div class="custom-size" id="customSize" style="display:none;">
+                        <input type="text" inputmode="decimal" autocomplete="off" id="customW" placeholder="Breite (auto)" aria-label="Breite in cm">
+                        <span>×</span>
+                        <input type="text" inputmode="decimal" autocomplete="off" id="customH" placeholder="Höhe (auto)" aria-label="Höhe in cm">
+                        <span>cm</span>
                     </div>
                     <div class="slider-row" id="freeSizeRow" style="display:none;">
                         <div class="slider-header">
@@ -728,7 +764,7 @@
                         <input type="range" id="sliderModelSize" min="50" max="300" step="10" value="100">
                     </div>
                     <div class="frame-size-display" id="frameSizeDisplay">
-                        <span id="frameSizeText">180 × 130 mm</span>
+                        <span id="frameSizeText">18 × 13 cm</span>
                     </div>
                 </div>
 
@@ -737,7 +773,7 @@
                     Erweiterte Einstellungen
                 </button>
 
-                <div class="advanced-content" id="advancedContent">
+                <div class="advanced-content flush" id="advancedContent">
                 <div class="section">
                     <div class="section-title">Layer</div>
                     <div class="layers">
@@ -770,6 +806,13 @@
                             <div class="layer-check">✓</div>
                         </label>
                         <label class="layer">
+                            <input type="checkbox" id="layerTrees" checked>
+                            <div class="layer-color" style="background:#2b8a3e"></div>
+                            <span class="layer-name">Bäume</span>
+                            <span class="layer-count" id="countTrees">0</span>
+                            <div class="layer-check">✓</div>
+                        </label>
+                        <label class="layer">
                             <input type="checkbox" id="layerLanduse" checked>
                             <div class="layer-color" style="background:#f2d9b3"></div>
                             <span class="layer-name">Nutzflächen</span>
@@ -795,6 +838,19 @@
 
                 <div class="section">
                     <div class="section-title">Layer-Höhen</div>
+                    <label class="layer" style="margin-bottom:12px;">
+                        <input type="checkbox" id="flushMode" checked>
+                        <span class="layer-name">Bündige Oberfläche</span>
+                        <span class="layer-count">Straßen, Wasser, Grün auf einer Höhe</span>
+                        <div class="layer-check">✓</div>
+                    </label>
+                    <div class="slider-row flush-only">
+                        <div class="slider-header">
+                            <span>Farbschicht</span>
+                            <span class="slider-value" id="valHeightFlush">0.6mm</span>
+                        </div>
+                        <input type="range" id="sliderHeightFlush" min="0.2" max="2" step="0.1" value="0.6">
+                    </div>
                     <div class="slider-row">
                         <div class="slider-header">
                             <span>Gebäude</span>
@@ -804,19 +860,26 @@
                     </div>
                     <div class="slider-row">
                         <div class="slider-header">
+                            <span>Bäume</span>
+                            <span class="slider-value" id="valTreeSize">1x</span>
+                        </div>
+                        <input type="range" id="sliderTreeSize" min="0.5" max="3" step="0.1" value="1">
+                    </div>
+                    <div class="slider-row raised-only">
+                        <div class="slider-header">
                             <span>Straßen</span>
                             <span class="slider-value" id="valHeightRoads">0.8mm</span>
                         </div>
                         <input type="range" id="sliderHeightRoads" min="0.2" max="2" step="0.1" value="0.8">
                     </div>
-                    <div class="slider-row">
+                    <div class="slider-row raised-only">
                         <div class="slider-header">
                             <span>Grünflächen</span>
                             <span class="slider-value" id="valHeightGreen">0.4mm</span>
                         </div>
                         <input type="range" id="sliderHeightGreen" min="0.1" max="1" step="0.1" value="0.4">
                     </div>
-                    <div class="slider-row">
+                    <div class="slider-row raised-only">
                         <div class="slider-header">
                             <span>Wasser</span>
                             <span class="slider-value" id="valHeightWater">0.2mm</span>
@@ -865,16 +928,21 @@
                     <div class="section-title">3D-Druck Optionen</div>
                     <div class="slider-row">
                         <div class="slider-header">
-                            <span>Min. Wandstärke</span>
-                            <span class="slider-value" id="valMinWall">0.4mm</span>
+                            <span>Mindestbreite (Wege, Bäche, Mauern)</span>
+                            <span class="slider-value" id="valMinWall">0.8mm</span>
                         </div>
-                        <input type="range" id="sliderMinWall" min="0.4" max="2" step="0.1" value="0.4">
+                        <input type="range" id="sliderMinWall" min="0.4" max="2" step="0.1" value="0.8">
                     </div>
                     <label class="layer" style="margin-top:8px;opacity:0.4;pointer-events:none;">
                         <input type="checkbox" id="optMergeAll" disabled>
                         <span class="layer-name">Alles zu einem Mesh vereinen (kommt bald)</span>
                         <div class="layer-check">✓</div>
                     </label>
+                </div>
+                <div class="section" style="font-size:11px;color:#666;line-height:1.5;">
+                    <div>Gebäude: <span id="sourceBuildings">© OpenStreetMap-Mitwirkende</span></div>
+                    <div>Gelände: <span id="sourceTerrain">© Mapbox</span></div>
+                    <div>Straßen, Flächen, Bäume: © OpenStreetMap-Mitwirkende</div>
                 </div>
                 <div class="token-change">
                     <a href="#" id="changeToken">Mapbox Token ändern</a>
@@ -915,7 +983,9 @@
         let MAPBOX_TOKEN = localStorage.getItem('mapbox_token') || '';
 
         const METERS_PER_DEG = 111000;
-        const LANDUSE_DEPTH = 0.6; // mm - 3 layers at 0.2mm
+        const MIN_HEIGHT = 0.4; // mm - so low buildings and raised roads still get printed
+        const NOZZLE_LINE = 0.42; // mm - narrower gaps and strips vanish in the slicer
+        const GROUND_LAYER = 0.6; // mm - thickness of ground and landuse when the surface is not flush
 
         const COLORS = {
             buildings: { r: 1.0, g: 0.42, b: 0.42, hex: 0xff6b6b },
@@ -923,7 +993,8 @@
             water: { r: 0.3, g: 0.67, b: 0.97, hex: 0x4dabf7 },
             green: { r: 0.32, g: 0.81, b: 0.4, hex: 0x51cf66 },
             terrain: { r: 0.66, g: 0.52, b: 0.36, hex: 0xa9845b },
-            landuse: { r: 0.95, g: 0.85, b: 0.70, hex: 0xf2d9b3 }
+            landuse: { r: 0.95, g: 0.85, b: 0.70, hex: 0xf2d9b3 },
+            trees: { r: 0.17, g: 0.54, b: 0.24, hex: 0x2b8a3e }
         };
 
         // Mesh name -> color (3MF display color and preview color)
@@ -933,7 +1004,8 @@
             roads: COLORS.roads.hex,
             green: COLORS.green.hex,
             water: COLORS.water.hex,
-            landuse: COLORS.landuse.hex
+            landuse: COLORS.landuse.hex,
+            trees: COLORS.trees.hex
         };
 
         // ========== GEOMETRY HELPERS ==========
@@ -975,44 +1047,117 @@
                    inner.south >= outer.south && inner.north <= outer.north;
         }
 
-        // polygon-clipping can hang on nearly degenerate input. Snapping all coordinates to a
-        // 1e-7 degree grid (~1 cm, far below print resolution) before every operation avoids that.
-        const SNAP = 1e7;
-        function snapGeom(g) {
-            return typeof g[0] === 'number'
-                ? [Math.round(g[0] * SNAP) / SNAP, Math.round(g[1] * SNAP) / SNAP]
-                : g.map(snapGeom);
-        }
+        // Boolean operations use Clipper, which works on integers: 1e-7 degrees (~1 cm, far below
+        // print resolution). Areas may overlap each other or themselves; results never do.
+        const CLIP_SCALE = 1e7;
 
-        function clip(op, ...geoms) {
-            return polygonClipping[op](...geoms.map(snapGeom));
-        }
-
-        // Conversion to/from polygon-clipping format ([[x, y], ...] rings, lng/lat)
-        function coordsToRing(coords) {
-            const ring = coords.map(c => [c.lng, c.lat]);
-            if (ring.length) ring.push(ring[0].slice());
-            return ring;
-        }
-
-        function ringToCoords(ring) {
-            return openRing(ring.map(p => ({ lng: p[0], lat: p[1] })));
-        }
-
-        function areaToPC(area) {
-            return [coordsToRing(area.coords), ...(area.holes || []).map(coordsToRing)];
-        }
-
-        function pcToAreas(multiPolygon) {
-            const out = [];
-            for (const poly of multiPolygon || []) {
-                if (!poly.length) continue;
-                const coords = ringToCoords(poly[0]);
-                if (coords.length < 3) continue;
-                const holes = poly.slice(1).map(ringToCoords).filter(h => h.length >= 3);
-                out.push({ coords, holes });
+        function areasToPaths(areas) {
+            const paths = [];
+            for (const area of areas) {
+                [area.coords, ...(area.holes || [])].forEach((ring, i) => {
+                    if (ring.length < 3) return;
+                    const path = ring.map(c => ({ X: Math.round(c.lng * CLIP_SCALE), Y: Math.round(c.lat * CLIP_SCALE) }));
+                    // Outer rings counterclockwise, holes clockwise (non-zero fill rule)
+                    if (ClipperLib.Clipper.Orientation(path) !== (i === 0)) path.reverse();
+                    paths.push(path);
+                });
             }
-            return out;
+            return paths;
+        }
+
+        function treeToAreas(tree) {
+            const toCoords = path => openRing(path.map(pt => ({ lng: pt.X / CLIP_SCALE, lat: pt.Y / CLIP_SCALE })));
+            return ClipperLib.JS.PolyTreeToExPolygons(tree)
+                .map(poly => ({ coords: toCoords(poly.outer), holes: poly.holes.map(toCoords).filter(h => h.length >= 3) }))
+                .filter(area => area.coords.length >= 3);
+        }
+
+        function clipAreas(op, subjects, clippers = []) {
+            if (!subjects.length) return [];
+            const { Clipper, ClipType, PolyType, PolyFillType, PolyTree } = ClipperLib;
+            const clipper = new Clipper();
+            clipper.AddPaths(areasToPaths(subjects), PolyType.ptSubject, true);
+            clipper.AddPaths(areasToPaths(clippers), PolyType.ptClip, true);
+            const tree = new PolyTree();
+            clipper.Execute(ClipType[op], tree, PolyFillType.pftNonZero, PolyFillType.pftNonZero);
+            return treeToAreas(tree);
+        }
+
+        const unionAreas = areas => clipAreas('ctUnion', areas);
+        const subtractAreas = (areas, clippers) => clipAreas('ctDifference', areas, clippers);
+
+        // Earcut can overlap triangles where an outline touches itself. Such areas are shrunk by a
+        // few centimeters (real size, < 0.01 mm in print), which separates the touching points.
+        function printableAreas(area) {
+            const exact = a => {
+                const o = a.coords[0], flat = [], holes = [];
+                [a.coords, ...a.holes].forEach((ring, i) => {
+                    if (i) holes.push(flat.length / 2);
+                    for (const c of ring) flat.push((c.lng - o.lng) * 1e6, (c.lat - o.lat) * 1e6);
+                });
+                return earcut.deviation(flat, holes, 2, earcut(flat, holes.length ? holes : null)) < 1e-6;
+            };
+            if (exact(area)) return [area];
+            const { ClipperOffset, JoinType, EndType, PolyTree } = ClipperLib;
+            let result = [area];
+            for (const inset of [1, 2, 4]) {
+                const offset = new ClipperOffset();
+                offset.AddPaths(areasToPaths([area]), JoinType.jtMiter, EndType.etClosedPolygon);
+                const tree = new PolyTree();
+                offset.Execute(tree, -inset);
+                result = treeToAreas(tree);
+                if (result.every(exact)) break;
+            }
+            return result;
+        }
+
+        // Grow (or with a negative distance shrink) areas by a real distance in meters
+        function offsetAreas(areas, meters) {
+            if (!areas.length) return [];
+            const { ClipperOffset, JoinType, EndType, PolyTree } = ClipperLib;
+            const stretch = Math.cos(areas[0].coords[0].lat * Math.PI / 180); // equal scale in both directions
+            const scaled = (list, f) => list.map(({ coords, holes }) => {
+                const ring = r => r.map(c => ({ lat: c.lat, lng: c.lng * f }));
+                return { coords: ring(coords), holes: (holes || []).map(ring) };
+            });
+            const offset = new ClipperOffset();
+            offset.AddPaths(areasToPaths(scaled(areas, stretch)), JoinType.jtMiter, EndType.etClosedPolygon);
+            const tree = new PolyTree();
+            offset.Execute(tree, meters / METERS_PER_DEG * CLIP_SCALE);
+            return scaled(treeToAreas(tree), 1 / stretch);
+        }
+
+        // Average width and length in meters of a long, narrow area
+        function stripSize(areas) {
+            let area = 0, edge = 0;
+            for (const { coords, holes } of areas) {
+                const cosLat = Math.cos(coords[0].lat * Math.PI / 180);
+                [coords, ...holes].forEach((ring, i) => {
+                    area += (i ? -1 : 1) * ringSize(ring) * cosLat * METERS_PER_DEG ** 2;
+                    ring.forEach((c, k) => {
+                        const d = ring[(k + 1) % ring.length];
+                        edge += Math.hypot((d.lng - c.lng) * cosLat, d.lat - c.lat) * METERS_PER_DEG;
+                    });
+                });
+            }
+            return { width: 2 * area / edge, length: edge / 2 };
+        }
+
+        // Selection rectangle as an area
+        function boundsToArea({ west, east, south, north }) {
+            return {
+                coords: [{ lat: south, lng: west }, { lat: south, lng: east }, { lat: north, lng: east }, { lat: north, lng: west }],
+                holes: []
+            };
+        }
+
+        // Enclosed area of a ring (square degrees, only for comparisons)
+        function ringSize(ring) {
+            let sum = 0;
+            for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+                sum += (ring[j].lng - ring[0].lng) * (ring[i].lat - ring[0].lat) - (ring[i].lng - ring[0].lng) * (ring[j].lat - ring[0].lat);
+            }
+            return Math.abs(sum) / 2;
         }
 
         // Point-in-polygon test (ray casting algorithm)
@@ -1029,40 +1174,12 @@
             return inside;
         }
 
-        function pointInArea(lat, lng, area) {
-            if (!pointInRing(lat, lng, area.coords)) return false;
-            for (const hole of area.holes || []) {
-                if (pointInRing(lat, lng, hole)) return false;
-            }
-            return true;
-        }
-
-        // Areas with precomputed bounding boxes for fast repeated tests
-        function prepareAreas(areas) {
-            return areas.map(area => ({ area, bbox: coordsBBox(area.coords), pc: null }));
-        }
-
-        function pointInPreparedAreas(c, prepared) {
-            for (const p of prepared) {
-                if (c.lng < p.bbox.west || c.lng > p.bbox.east || c.lat < p.bbox.south || c.lat > p.bbox.north) continue;
-                if (pointInArea(c.lat, c.lng, p.area)) return true;
-            }
-            return false;
-        }
-
         // Clip an area (with holes, may be concave) to rectangular bounds
         function clipArea(area, bounds) {
             const bb = coordsBBox(area.coords);
             if (!bboxOverlap(bb, bounds)) return [];
             if (boundsContain(bounds, bb)) return [area];
-            const { west, east, south, north } = bounds;
-            const box = [[[west, south], [east, south], [east, north], [west, north], [west, south]]];
-            try {
-                return pcToAreas(clip('intersection', areaToPC(area), box));
-            } catch (e) {
-                console.warn('Clipping failed:', e);
-                return [];
-            }
+            return clipAreas('ctIntersection', [area], [boundsToArea(bounds)]);
         }
 
         // Clip a polyline to bounds. Returns the list of parts inside the bounds -
@@ -1115,34 +1232,6 @@
             return parts;
         }
 
-        // Insert points so that no line segment is longer than spacingM (real-world meters, 0 = off)
-        function densifyLine(coords, spacingM) {
-            const out = [];
-            for (let i = 0; i < coords.length - 1; i++) {
-                const curr = coords[i];
-                const next = coords[i + 1];
-                out.push(curr);
-                if (!spacingM) continue;
-                const cosLat = Math.cos(curr.lat * Math.PI / 180);
-                const dLat = (next.lat - curr.lat) * METERS_PER_DEG;
-                const dLng = (next.lng - curr.lng) * METERS_PER_DEG * cosLat;
-                const dist = Math.sqrt(dLat * dLat + dLng * dLng);
-                if (dist > spacingM) {
-                    const numSegments = Math.ceil(dist / spacingM);
-                    for (let j = 1; j < numSegments; j++) {
-                        const t = j / numSegments;
-                        out.push({
-                            lat: curr.lat + t * (next.lat - curr.lat),
-                            lng: curr.lng + t * (next.lng - curr.lng)
-                        });
-                    }
-                }
-            }
-            if (coords.length) out.push(coords[coords.length - 1]);
-            // Drop consecutive duplicates (zero-length segments)
-            return out.filter((c, i) => i === 0 || !nearlySame(c, out[i - 1]));
-        }
-
         // Convert a line with width (meters) to an area (for roads/waterways)
         function lineToPolygon(coords, width) {
             if (coords.length < 2) return null;
@@ -1172,155 +1261,14 @@
             return { coords: [...left, ...right.reverse()], holes: [] };
         }
 
-        // Prepare clipper areas once (bbox + polygon-clipping format)
-        function prepareClippers(areas) {
-            return areas.filter(a => a && a.coords.length >= 3)
-                .map(a => ({ bbox: coordsBBox(a.coords), pc: areaToPC(a) }));
-        }
-
-        function safeDifference(subject, clipperPCs) {
-            try {
-                return clip('difference', subject, ...clipperPCs);
-            } catch (e) {
-                // Fall back to one clipper at a time and skip the ones that break the library
-                let result = subject;
-                for (const c of clipperPCs) {
-                    try {
-                        result = clip('difference', result, c);
-                    } catch (e2) {
-                        console.warn('Boolean subtraction failed for one shape:', e2);
-                    }
-                    if (!result.length) break;
-                }
-                return result;
-            }
-        }
-
-        // polygon-clipping gets very slow with thousands of (overlapping) clippers in one
-        // operation, so large jobs are split into quadrants that only see the clippers nearby.
-        const MAX_CLIPPERS_PER_OP = 64;
-
-        function differenceTiled(subject, bbox, clippers, out, depth) {
-            const candidates = clippers.filter(c => bboxOverlap(bbox, c.bbox));
-            if (!candidates.length) {
-                out.push(subject);
-                return;
-            }
-            if (candidates.length <= MAX_CLIPPERS_PER_OP || depth >= 8) {
-                out.push(safeDifference(subject, candidates.map(c => c.pc)));
-                return;
-            }
-            const midX = (bbox.west + bbox.east) / 2, midY = (bbox.south + bbox.north) / 2;
-            const quadrants = [
-                { west: bbox.west, east: midX, south: bbox.south, north: midY },
-                { west: midX, east: bbox.east, south: bbox.south, north: midY },
-                { west: bbox.west, east: midX, south: midY, north: bbox.north },
-                { west: midX, east: bbox.east, south: midY, north: bbox.north }
-            ];
-            for (const q of quadrants) {
-                const box = [[[q.west, q.south], [q.east, q.south], [q.east, q.north], [q.west, q.north], [q.west, q.south]]];
-                let part;
-                try {
-                    part = clip('intersection', subject, box);
-                } catch (e) {
-                    console.warn('Tiling failed:', e);
-                    continue;
-                }
-                if (part.length) differenceTiled(part, q, candidates, out, depth + 1);
-            }
-        }
-
-        // Subtract clipper areas (from prepareClippers) from each subject area; returns the remaining areas
-        function subtractAreas(subjects, clippers) {
-            const out = [];
-            for (const subject of subjects) {
-                if (!subject || subject.coords.length < 3) continue;
-                const bbox = coordsBBox(subject.coords);
-                if (!clippers.some(c => bboxOverlap(bbox, c.bbox))) {
-                    out.push(subject);
-                    continue;
-                }
-
-                const pieces = []; // multipolygons
-                differenceTiled([areaToPC(subject)], bbox, clippers, pieces, 0);
-
-                let result;
-                if (pieces.length === 1) {
-                    result = pieces[0];
-                } else {
-                    // Merge the tiles again (they share their cut edges exactly)
-                    try {
-                        result = clip('union', ...pieces);
-                    } catch (e) {
-                        console.warn('Merging tiles failed, keeping them separate:', e);
-                        result = pieces.flat();
-                    }
-                }
-                out.push(...pcToAreas(result));
-            }
-            return out;
-        }
-
-        // Union multiple areas into a non-overlapping set
-        function unionAreas(areas) {
-            areas = areas.filter(a => a && a.coords.length >= 3);
-            if (areas.length < 2) return areas;
-            try {
-                return pcToAreas(clip('union', ...areas.map(areaToPC)));
-            } catch (e) {
-                console.warn('Union failed, merging one by one:', e);
-                let result = [areaToPC(areas[0])];
-                for (let i = 1; i < areas.length; i++) {
-                    try {
-                        result = clip('union', result, areaToPC(areas[i]));
-                    } catch (e2) {
-                        console.warn('Union failed for polygon', i);
-                    }
-                }
-                return pcToAreas(result);
-            }
-        }
-
-        // Remove intersections between layers
-        // Priority: Buildings > Roads > Water > Green > Landuse
-        function processLayerIntersections(data) {
-            console.log('Processing layer intersections...');
-
-            const buildings = data.buildings;
-            const roadPolys = data.roads.map(r => lineToPolygon(r.coords, r.width)).filter(Boolean);
-            const waterwayPolys = data.waterways.map(w => lineToPolygon(w.coords, w.width)).filter(Boolean);
-
-            // Green areas: merge overlapping areas, then subtract buildings, roads and water
-            const green = unionAreas(data.greenAreas);
-            data.greenAreas = subtractAreas(green,
-                prepareClippers([...buildings, ...roadPolys, ...data.waterAreas, ...waterwayPolys]));
-
-            // Landuse: lowest priority, subtract everything above (including green).
-            // The holes of the green areas are buildings/roads/water, which are subtracted anyway,
-            // so only their outlines are needed (much faster than clippers with hundreds of holes).
-            const greenOutlines = data.greenAreas.map(g => ({ coords: g.coords, holes: [] }));
-            const landuse = unionAreas(data.landuseAreas);
-            data.landuseAreas = subtractAreas(landuse,
-                prepareClippers([...buildings, ...roadPolys, ...data.waterAreas, ...waterwayPolys, ...greenOutlines]));
-
-            // Water areas: merge, then subtract buildings and roads
-            const water = unionAreas(data.waterAreas);
-            data.waterAreas = subtractAreas(water, prepareClippers([...buildings, ...roadPolys]));
-
-            // Note: Roads, waterways, and greenways (lines) are kept as-is
-
-            console.log('Layer intersections processed:', {
-                greenAreas: data.greenAreas.length,
-                landuseAreas: data.landuseAreas.length,
-                waterAreas: data.waterAreas.length
-            });
-        }
-
         // ========== STATE ==========
         let map, draw;
+        let terrainDetail = 32;      // terrain cells per side of the model (finer with official terrain)
+        let satelliteOn = false;     // basemap: satellite instead of dark
+        let urlSyncReady = false;    // address bar may be updated (initial state restored)
         let selectedBounds = null;   // drawn selection rectangle (unrotated)
         let rotationDeg = 0;         // clockwise rotation of the model area around the selection center
-        const emptyData = () => ({ buildings: [], roads: [], waterAreas: [], waterways: [], greenAreas: [], greenways: [], landuseAreas: [] });
+        const emptyData = () => ({ buildings: [], roads: [], waterAreas: [], waterways: [], greenAreas: [], greenways: [], landuseAreas: [], trees: [], forests: [], solids: [] });
         let rawData = emptyData();   // OSM data in map coordinates
         let modelData = emptyData(); // rawData transformed into the model frame (see toModelCoord)
         let elevationGrid = [];
@@ -1382,7 +1330,10 @@
             if (rotationDeg % 360 === 0) return src;
             const f = getFrame();
             const tc = coords => coords.map(c => toModelCoord(c, f));
-            const area = a => ({ ...a, coords: tc(a.coords), holes: (a.holes || []).map(tc) });
+            const area = a => ({
+                ...a, coords: tc(a.coords), holes: (a.holes || []).map(tc),
+                ...(a.outline ? { outline: tc(a.outline) } : {})
+            });
             const line = l => ({ ...l, coords: tc(l.coords) });
             return {
                 buildings: src.buildings.map(area),
@@ -1391,7 +1342,10 @@
                 waterways: src.waterways.map(line),
                 greenAreas: src.greenAreas.map(area),
                 greenways: src.greenways.map(line),
-                landuseAreas: src.landuseAreas.map(area)
+                landuseAreas: src.landuseAreas.map(area),
+                trees: src.trees.map(t => ({ ...t, ...toModelCoord(t, f) })),
+                forests: src.forests.map(area),
+                solids: src.solids.map(b => ({ ...b, verts: b.verts.map(v => ({ ...toModelCoord(v, f), z: v.z })) }))
             };
         }
 
@@ -1413,6 +1367,38 @@
         function saveSelection() {
             if (!selectedBounds) return;
             localStorage.setItem('selection_bounds', JSON.stringify({ ...selectedBounds, rotation: rotationDeg }));
+            syncUrl();
+        }
+
+        // Link to the current view: map position, basemap, frame format and selection (never the token)
+        function buildShareUrl() {
+            const url = new URL(window.location.href.split(/[?#]/)[0]);
+            const set = (key, value) => url.searchParams.set(key, value);
+            const center = map.getCenter();
+            set('lat', center.lat.toFixed(6));
+            set('lng', center.lng.toFixed(6));
+            set('z', map.getZoom().toFixed(2));
+            if (Math.round(map.getBearing())) set('b', String(Math.round(map.getBearing())));
+            if (Math.round(map.getPitch())) set('p', String(Math.round(map.getPitch())));
+            set('map', satelliteOn ? 'satellite' : 'dark');
+            const frame = document.querySelector('.frame-btn.active');
+            if (frame) set('f', `${frame.dataset.w}x${frame.dataset.h}`);
+            if (selectedBounds) {
+                set('s', selectedBounds.south.toFixed(6));
+                set('w', selectedBounds.west.toFixed(6));
+                set('n', selectedBounds.north.toFixed(6));
+                set('e', selectedBounds.east.toFixed(6));
+                if (rotationDeg) set('r', String(rotationDeg));
+            }
+            return url.toString();
+        }
+
+        // Keep the address bar shareable. Off until the initial state has been restored from the URL.
+        function syncUrl() {
+            if (!urlSyncReady) return;
+            try {
+                history.replaceState(null, '', buildShareUrl());
+            } catch (e) {} // e.g. opened via file:// or rate-limited by the browser
         }
 
         function setRotation(deg) {
@@ -1457,8 +1443,8 @@
         // Aspect ratio (width/height) of the printable content area of the active frame preset
         function getFrameAspectRatio() {
             const activeBtn = document.querySelector('.frame-btn.active');
-            const w = parseInt(activeBtn?.dataset.w || 0);
-            const h = parseInt(activeBtn?.dataset.h || 0);
+            const w = parseFloat(activeBtn?.dataset.w || 0);
+            const h = parseFloat(activeBtn?.dataset.h || 0);
             if (w > 0 && h > 0) {
                 const paddingMm = parseFloat(document.getElementById('sliderPadding').value);
                 const pad = Math.min(paddingMm, Math.min(w, h) * 0.45);
@@ -1467,21 +1453,72 @@
             return null;  // Free mode - no constraint
         }
 
+        const formatCm = mm => String(mm / 10).replace('.', ',');
+
+        // Own frame size of the free format, entered in cm and kept in mm; a missing value follows from the drawn shape
+        function readCustomSize() {
+            const [w, h] = ['customW', 'customH'].map(id => {
+                const input = document.getElementById(id);
+                const value = parseFloat(input.value.trim().replace(',', '.'));
+                if (!(value > 0)) {
+                    input.value = '';
+                    return 0;
+                }
+                // More than 1 m cannot be meant, so larger numbers are read as mm
+                const mm = Math.round((value > 100 ? value : value * 10) * 10) / 10;
+                const size = Math.max(20, Math.min(1000, mm));
+                input.value = formatCm(size);
+                return size;
+            });
+            const free = document.getElementById('frameFree');
+            free.dataset.w = w;
+            free.dataset.h = h;
+            document.getElementById('freeSizeRow').style.display = w || h ? 'none' : 'block';
+        }
+
+        // Give the selection the proportions of the frame; center and area stay the same
+        function fitSelectionToFrame() {
+            const ratio = getFrameAspectRatio();
+            const { west, east, south, north } = selectedBounds;
+            const lat = (south + north) / 2, lng = (west + east) / 2;
+            const cosLat = Math.cos(lat * Math.PI / 180);
+            const width = (east - west) * cosLat, height = north - south;
+            if (!ratio || Math.abs(width / height / ratio - 1) < 0.005) {
+                update3DPreview();
+                syncUrl();
+                return;
+            }
+            const h = Math.sqrt(width * height / ratio) / 2, w = h * ratio / cosLat;
+            draw.deleteAll();
+            draw.add({
+                type: 'Feature',
+                geometry: {
+                    type: 'Polygon',
+                    coordinates: [[[lng - w, lat - h], [lng + w, lat - h], [lng + w, lat + h], [lng - w, lat + h], [lng - w, lat - h]]]
+                },
+                properties: {}
+            });
+            onDrawUpdate();
+        }
+
         function initMap() {
             mapboxgl.accessToken = MAPBOX_TOKEN;
 
             const urlParams = new URLSearchParams(window.location.search);
             const savedView = JSON.parse(localStorage.getItem('map_view') || 'null');
-            const initLat = parseFloat(urlParams.get('lat')) || savedView?.lat || 51.1657;
-            const initLng = parseFloat(urlParams.get('lng')) || savedView?.lng || 10.4515;
-            const initZoom = parseFloat(urlParams.get('z')) || savedView?.zoom || 5;
+            // A link with a position describes the whole view; local leftovers must not mix into it
+            const urlHasView = ['lat', 'lng', 'z'].every(k => Number.isFinite(parseFloat(urlParams.get(k))));
+            const initLat = urlHasView ? parseFloat(urlParams.get('lat')) : savedView?.lat || 51.1657;
+            const initLng = urlHasView ? parseFloat(urlParams.get('lng')) : savedView?.lng || 10.4515;
+            const initZoom = urlHasView ? parseFloat(urlParams.get('z')) : savedView?.zoom || 5;
 
             map = new mapboxgl.Map({
                 container: 'map',
                 style: 'mapbox://styles/mapbox/dark-v11',
                 center: [initLng, initLat],
                 zoom: initZoom,
-                pitch: 0
+                bearing: parseFloat(urlParams.get('b')) || 0,
+                pitch: parseFloat(urlParams.get('p')) || 0
             });
 
             map.addControl(new mapboxgl.NavigationControl(), 'top-right');
@@ -1489,6 +1526,7 @@
             map.on('moveend', () => {
                 const c = map.getCenter();
                 localStorage.setItem('map_view', JSON.stringify({ lat: c.lat, lng: c.lng, zoom: map.getZoom() }));
+                syncUrl();
             });
 
             // Calculate constrained end point based on aspect ratio
@@ -1594,6 +1632,39 @@
 
             map.addControl(draw, 'top-right');
 
+            // Basemap toggle (dark / satellite). Satellite is a raster layer inside the dark style,
+            // not a setStyle() call, so terrain, drawing and selection layers stay intact.
+            satelliteOn = (urlParams.get('map') || localStorage.getItem('map_basemap')) === 'satellite';
+            const basemapBtn = document.createElement('button');
+            basemapBtn.type = 'button';
+            basemapBtn.style.cssText = 'width:auto;padding:0 10px;font:600 12px "Space Grotesk",sans-serif;color:#0a0a0b;';
+
+            function applyBasemap() {
+                basemapBtn.textContent = satelliteOn ? 'Dunkel' : 'Satellit';
+                basemapBtn.title = satelliteOn ? 'Zur dunklen Karte wechseln' : 'Zur Satellitenansicht wechseln';
+                if (!map.getLayer('satellite')) return; // applied again once the map has loaded
+                map.setLayoutProperty('satellite', 'visibility', satelliteOn ? 'visible' : 'none');
+                map.setLayoutProperty('3d-buildings', 'visibility', satelliteOn ? 'none' : 'visible');
+            }
+
+            basemapBtn.onclick = () => {
+                satelliteOn = !satelliteOn;
+                localStorage.setItem('map_basemap', satelliteOn ? 'satellite' : 'dark');
+                applyBasemap();
+                syncUrl();
+            };
+            applyBasemap();
+
+            map.addControl({
+                onAdd() {
+                    this.container = document.createElement('div');
+                    this.container.className = 'mapboxgl-ctrl mapboxgl-ctrl-group';
+                    this.container.appendChild(basemapBtn);
+                    return this.container;
+                },
+                onRemove() { this.container.remove(); }
+            }, 'top-right');
+
             // Add custom rectangle button
             const drawBtn = document.createElement('button');
             drawBtn.className = 'mapbox-gl-draw_ctrl-draw-btn';
@@ -1642,6 +1713,17 @@
                     }
                 });
 
+                // Satellite imagery below the labels, so place and street names stay readable
+                map.addSource('satellite', { type: 'raster', url: 'mapbox://mapbox.satellite', tileSize: 256 });
+                const firstLabel = map.getStyle().layers.find(l => l.type === 'symbol');
+                map.addLayer({
+                    id: 'satellite',
+                    type: 'raster',
+                    source: 'satellite',
+                    layout: { visibility: 'none' }
+                }, firstLabel && firstLabel.id);
+                applyBasemap();
+
                 // Outline of the rotated model area
                 map.addSource('selection-rotated', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
                 map.addLayer({
@@ -1658,7 +1740,18 @@
                 });
 
                 // Restore selection from URL params or localStorage
-                const params = new URLSearchParams(window.location.search);
+                const params = urlParams;
+                const frameBtn = [...document.querySelectorAll('.frame-btn')]
+                    .find(btn => `${btn.dataset.w}x${btn.dataset.h}` === params.get('f'));
+                const customSize = /^(\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)$/.exec(params.get('f') || '');
+                if (frameBtn) {
+                    frameBtn.click();
+                } else if (customSize) {
+                    document.getElementById('customW').value = formatCm(+customSize[1]);
+                    document.getElementById('customH').value = formatCm(+customSize[2]);
+                    readCustomSize();
+                    document.getElementById('frameFree').click();
+                }
                 let restored = null;
                 if (params.has('s') && params.has('w') && params.has('n') && params.has('e')) {
                     const b = {
@@ -1670,7 +1763,7 @@
                     };
                     if (![b.south, b.west, b.north, b.east].some(isNaN)) restored = b;
                 }
-                if (!restored) {
+                if (!restored && !urlHasView) {
                     try {
                         restored = JSON.parse(localStorage.getItem('selection_bounds') || 'null');
                     } catch (e) {}
@@ -1686,9 +1779,12 @@
                         },
                         properties: {}
                     });
-                    map.fitBounds([[w, s], [e, n]], { padding: 60 });
+                    if (!urlHasView) map.fitBounds([[w, s], [e, n]], { padding: 60 });
+                    urlSyncReady = true;
                     onDrawCreate();
                 }
+                urlSyncReady = true;
+                syncUrl();
             });
 
             map.on('draw.create', onDrawCreate);
@@ -1759,6 +1855,7 @@
         function onDrawDelete() {
             selectedBounds = null;
             localStorage.removeItem('selection_bounds');
+            syncUrl();
             resetModelState();
             updateSelectionOverlay();
             setStatus('Zeichne einen Bereich auf der Karte', '');
@@ -1802,6 +1899,7 @@
 
             try {
                 await loadOsmData();
+                await loadOfficialBuildings();
                 modelData = transformData(rawData);
 
                 showLoading('Lade Höhendaten...', 'Warte auf Terrain-Kacheln');
@@ -1820,10 +1918,10 @@
         function finishLoad() {
             showLoading('Erstelle Vorschau...', '');
             updateCounts();
-            document.getElementById('statBuildings').textContent = modelData.buildings.length;
+            document.getElementById('statBuildings').textContent = countBuildings();
             document.getElementById('statElevation').textContent = `${Math.round(maxElev - minElev)}m`;
 
-            setStatus(`${modelData.buildings.length} Gebäude, ${modelData.roads.length} Straßen`, 'success');
+            setStatus(`${countBuildings()} Gebäude, ${modelData.roads.length} Straßen`, 'success');
             document.getElementById('generateBtn').disabled = false;
             document.getElementById('shareBtn').style.display = 'flex';
 
@@ -1861,31 +1959,99 @@
             return 3;
         }
 
-        function parseBuildingHeight(tags) {
-            let height = 10;
-            if (tags.height) {
-                const heightStr = tags.height.toString().trim().toLowerCase();
-                const h = parseFloat(heightStr);
+        // Length tag in meters ("12", "12.5 m", "40 ft", "40'"), or null
+        function parseLength(value) {
+            if (!value) return null;
+            const str = value.toString().trim().toLowerCase();
+            const n = parseFloat(str);
+            if (isNaN(n) || n < 0) return null;
+            return /ft|feet|'|"/.test(str) ? n * 0.3048 : n;
+        }
 
-                if (!isNaN(h)) {
-                    // Check for unit indicators (feet/ft/' or meters/m)
-                    if (heightStr.includes('ft') || heightStr.includes('feet') || heightStr.includes("'") || heightStr.includes('"')) {
-                        height = h * 0.3048;
-                    } else {
-                        height = h;
-                    }
+        const COMPASS = ['n', 'nne', 'ne', 'ene', 'e', 'ese', 'se', 'sse', 's', 'ssw', 'sw', 'wsw', 'w', 'wnw', 'nw', 'nnw'];
 
-                    // Cap at 300m to catch data errors
-                    if (height > 300) {
-                        console.warn(`Building height ${height.toFixed(1)}m capped to 300m. Original value: "${tags.height}"`);
-                        height = 300;
-                    }
+        // Height and roof tags (OSM "Simple 3D Buildings"). `height` includes the roof;
+        // `body` is the height without roof, known when only the number of levels is tagged.
+        function parseBuildingTags(tags) {
+            const height = parseLength(tags.height);
+            const levels = parseFloat(tags['building:levels']);
+            const roofLevels = parseFloat(tags['roof:levels']);
+            const direction = (tags['roof:direction'] || '').trim().toLowerCase();
+            const compass = COMPASS.indexOf(direction);
+            return {
+                // Cap at 300m to catch data errors
+                height: height ? Math.min(height, 300) : null,
+                body: levels > 0 ? Math.min(levels * 3, 300) : null,
+                roof: {
+                    shape: (tags['roof:shape'] || 'flat').trim().toLowerCase(),
+                    height: parseLength(tags['roof:height']) ?? (roofLevels > 0 ? roofLevels * 3 : null),
+                    angle: parseFloat(tags['roof:angle']) || null,
+                    direction: compass >= 0 ? compass * 22.5 : (isNaN(parseFloat(direction)) ? null : parseFloat(direction)),
+                    across: tags['roof:orientation'] === 'across'
                 }
-            } else if (tags['building:levels']) {
-                const levels = parseFloat(tags['building:levels']);
-                if (!isNaN(levels)) height = levels * 3;
+            };
+        }
+
+        // Buildings described by parts: the parts replace the outline. What the parts leave
+        // uncovered stays as a flat block, unless it is only a leftover sliver.
+        function resolveBuildingParts(outlines, parts) {
+            const size = areas => areas.reduce((sum, a) => sum + ringSize(a.coords) - a.holes.reduce((h, r) => h + ringSize(r), 0), 0);
+            const out = [];
+            const free = new Set(parts);
+            const boxes = new Map(parts.map(part => [part, coordsBBox(part.coords)]));
+            for (const outline of outlines) {
+                const box = coordsBBox(outline.coords);
+                const own = [...free].filter(part => {
+                    if (!bboxOverlap(box, boxes.get(part))) return false;
+                    const common = clipAreas('ctIntersection', [part], [outline]);
+                    return size(common) > 0.5 * size([part]);
+                });
+                if (!own.length) {
+                    out.push(outline);
+                    continue;
+                }
+                // All parts stand on the same ground level and count as one building
+                own.forEach((part, i) => {
+                    free.delete(part);
+                    out.push({ ...part, outline: outline.coords, uncounted: i > 0 });
+                });
+                const rest = subtractAreas([outline], own);
+                if (size(rest) > 0.1 * size([outline])) {
+                    // The outline's height tag is that of its highest part, so it does not apply here
+                    const body = outline.body || Math.min(10, ...own.map(part => part.height || part.body || 10));
+                    rest.forEach(area => out.push({
+                        ...area, height: null, body, roof: { shape: 'flat' }, outline: outline.coords, uncounted: true
+                    }));
+                }
             }
-            return height;
+            return [...out, ...free];
+        }
+
+        const TREE_ROW_SPACING = 8; // meters
+
+        function parseTree(tags) {
+            return {
+                height: Math.min(parseLength(tags.height) || 10, 60),
+                crown: Math.min(parseLength(tags.diameter_crown) || 6, 30),
+                needle: tags.leaf_type === 'needleleaved'
+            };
+        }
+
+        // Single trees along a tree row
+        function treesAlongLine(coords, tags) {
+            const trees = [];
+            const cosLat = Math.cos(coords[0].lat * Math.PI / 180);
+            let offset = 0;
+            for (let i = 0; i < coords.length - 1; i++) {
+                const a = coords[i], b = coords[i + 1];
+                const len = Math.hypot((b.lng - a.lng) * cosLat, b.lat - a.lat) * METERS_PER_DEG;
+                for (; offset <= len; offset += TREE_ROW_SPACING) {
+                    const t = len ? offset / len : 0;
+                    trees.push({ lat: a.lat + t * (b.lat - a.lat), lng: a.lng + t * (b.lng - a.lng), ...parseTree(tags) });
+                }
+                offset -= len;
+            }
+            return trees;
         }
 
         const GREEN_LANDUSE = ['grass', 'forest', 'meadow', 'park', 'garden', 'farmland', 'village_green', 'recreation_ground'];
@@ -1926,11 +2092,15 @@
 
         function parseOsm(elements) {
             const data = emptyData();
+            const outlines = [], parts = [];
+            const isPart = tags => tags['building:part'] && tags['building:part'] !== 'no';
 
             for (const el of elements) {
                 const tags = el.tags || {};
 
-                if (el.type === 'way') {
+                if (el.type === 'node') {
+                    if (tags.natural === 'tree') data.trees.push({ lat: el.lat, lng: el.lon, ...parseTree(tags) });
+                } else if (el.type === 'way') {
                     if (!el.geometry || el.geometry.length < 2) continue;
                     // Coordinates come directly from geometry (exact OSM coordinates)
                     const coords = el.geometry.filter(Boolean).map(g => ({ lat: g.lat, lng: g.lon }));
@@ -1939,13 +2109,20 @@
                     const validArea = area && area.coords.length >= 3;
 
                     if (tags.building) {
-                        if (validArea) data.buildings.push({ ...area, height: parseBuildingHeight(tags) });
+                        if (validArea) outlines.push({ ...area, ...parseBuildingTags(tags) });
+                    } else if (isPart(tags)) {
+                        if (validArea) parts.push({ ...area, ...parseBuildingTags(tags) });
                     } else if (tags.highway) {
                         data.roads.push({ coords, width: getRoadWidth(tags.highway), class: tags.highway });
                     } else if (tags.natural === 'water' || tags.waterway === 'riverbank') {
                         if (validArea) data.waterAreas.push(area);
                     } else if (tags.waterway) {
                         data.waterways.push({ coords, width: getWaterwayWidth(tags.waterway), type: tags.waterway });
+                    } else if (tags.natural === 'wood' || tags.landuse === 'forest') {
+                        if (validArea) {
+                            data.greenAreas.push(area);
+                            data.forests.push({ ...area, needle: tags.leaf_type === 'needleleaved' });
+                        }
                     } else if (tags.landuse) {
                         if (GREEN_LANDUSE.includes(tags.landuse)) {
                             if (validArea) data.greenAreas.push(area);
@@ -1957,16 +2134,21 @@
                         if (GREEN_LEISURE.includes(tags.leisure) && validArea) data.greenAreas.push(area);
                     } else if (tags.barrier === 'hedge' || tags.natural === 'tree_row') {
                         data.greenways.push({ coords, width: getGreenwayWidth(tags) });
+                        if (tags.natural === 'tree_row') data.trees.push(...treesAlongLine(coords, tags));
                     }
                 } else if (el.type === 'relation' && el.members) {
                     // Multipolygons: large lakes, forests, buildings with courtyards, ...
                     const areas = relationToAreas(el);
                     if (!areas.length) continue;
                     if (tags.building) {
-                        const height = parseBuildingHeight(tags);
-                        areas.forEach(a => data.buildings.push({ ...a, height }));
+                        areas.forEach(a => outlines.push({ ...a, ...parseBuildingTags(tags) }));
+                    } else if (isPart(tags)) {
+                        areas.forEach(a => parts.push({ ...a, ...parseBuildingTags(tags) }));
                     } else if (tags.natural === 'water') {
                         data.waterAreas.push(...areas);
+                    } else if (tags.natural === 'wood' || tags.landuse === 'forest') {
+                        data.greenAreas.push(...areas);
+                        data.forests.push(...areas.map(a => ({ ...a, needle: tags.leaf_type === 'needleleaved' })));
                     } else if (tags.landuse) {
                         if (GREEN_LANDUSE.includes(tags.landuse)) data.greenAreas.push(...areas);
                         else if (URBAN_LANDUSE.includes(tags.landuse)) data.landuseAreas.push(...areas);
@@ -1975,7 +2157,116 @@
                     }
                 }
             }
+            data.buildings = resolveBuildingParts(outlines, parts);
             return data;
+        }
+
+        // ========== OSM CACHE ==========
+        // Raw Overpass responses, kept in the browser's Cache Storage and keyed by bounding box
+        const OSM_CACHE = 'osm-data-v2'; // change the name whenever the query changes
+        const OSM_CACHE_MAX_AGE = 30 * 24 * 3600 * 1000; // older entries are only used if all servers fail
+        const OSM_CACHE_MAX_ENTRIES = 30;
+
+        async function readOsmCacheEntries(cache) {
+            return (await cache.keys()).map(request => {
+                const params = new URL(request.url).searchParams;
+                const [south, west, north, east] = params.get('bbox').split(',').map(Number);
+                return { request, time: Number(params.get('t')), bounds: { south, west, north, east } };
+            }).sort((a, b) => b.time - a.time);
+        }
+
+        // Newest cached response covering the bounds, or null
+        async function findCachedOsm(bounds) {
+            try {
+                const cache = await caches.open(OSM_CACHE);
+                const entry = (await readOsmCacheEntries(cache)).find(e => boundsContain(e.bounds, bounds));
+                if (!entry) return null;
+                const data = await (await cache.match(entry.request)).json();
+                return { data, bounds: entry.bounds, fresh: Date.now() - entry.time < OSM_CACHE_MAX_AGE };
+            } catch (err) {
+                console.warn('OSM cache not readable:', err.message); // e.g. opened via file://
+                return null;
+            }
+        }
+
+        async function storeCachedOsm(bounds, data) {
+            try {
+                const cache = await caches.open(OSM_CACHE);
+                for (const entry of await readOsmCacheEntries(cache)) {
+                    if (boundsContain(bounds, entry.bounds)) await cache.delete(entry.request);
+                }
+                const bbox = [bounds.south, bounds.west, bounds.north, bounds.east].join(',');
+                await cache.put(`${location.origin}/osm-cache?bbox=${bbox}&t=${Date.now()}`, new Response(JSON.stringify(data)));
+                for (const entry of (await readOsmCacheEntries(cache)).slice(OSM_CACHE_MAX_ENTRIES)) {
+                    await cache.delete(entry.request);
+                }
+            } catch (err) {
+                console.warn('OSM cache not writable:', err.message);
+            }
+        }
+
+        // ========== OVERPASS ==========
+        // Area served by the Europe-only server. Deliberately rough: an empty answer from it is not trusted.
+        const EUROPE = { west: -11, east: 30, south: 36, north: 71 };
+
+        async function queryOverpass(server, query, signal) {
+            const response = await fetch(server.url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: 'data=' + encodeURIComponent(query),
+                signal
+            });
+            if (!response.ok) throw new Error('HTTP ' + response.status);
+            const json = await response.json(); // overloaded servers may send an HTML error page with status 200
+            // Overpass reports timeouts/out-of-memory as a remark with partial data
+            if (json.remark && /error/i.test(json.remark)) throw new Error(json.remark);
+            if (server.regional && json.elements.length === 0) throw new Error('no data in this region');
+            return json;
+        }
+
+        // Ask the servers in order. The next one starts when one fails or is silent for 8 s; first valid answer wins.
+        function fetchOverpass(servers, query) {
+            return new Promise((resolve, reject) => {
+                const controllers = [];
+                let next = 0, running = 0, done = false, hedgeTimer = null;
+
+                const startNext = () => {
+                    clearTimeout(hedgeTimer);
+                    if (done) return;
+                    if (next >= servers.length) {
+                        if (running === 0) {
+                            done = true;
+                            reject(new Error('all Overpass servers failed'));
+                        }
+                        return;
+                    }
+                    const server = servers[next++];
+                    const host = new URL(server.url).hostname;
+                    setStatus(`Lade OSM-Daten (${host})...`, 'loading');
+                    showLoading('Lade Kartendaten...', `Server ${next}/${servers.length}: ${host}`);
+
+                    const controller = new AbortController();
+                    controllers.push(controller);
+                    const timeoutId = setTimeout(() => controller.abort(), 35000);
+                    running++;
+                    hedgeTimer = setTimeout(startNext, 8000);
+
+                    queryOverpass(server, query, controller.signal).then(json => {
+                        if (done) return;
+                        done = true;
+                        clearTimeout(hedgeTimer);
+                        console.log('Success with endpoint:', server.url);
+                        resolve(json);
+                        controllers.forEach(c => c !== controller && c.abort());
+                    }, err => {
+                        running--;
+                        if (done) return;
+                        console.warn('Endpoint failed:', server.url, err.message);
+                        startNext();
+                    }).finally(() => clearTimeout(timeoutId));
+                };
+                startNext();
+            });
         }
 
         async function loadOsmData() {
@@ -1986,7 +2277,21 @@
                 throw new Error(`Bereich zu groß (${areaKm2.toFixed(1)} km²). Bitte wähle einen kleineren Bereich (max. 5 km²).`);
             }
 
-            const { west, east, south, north } = getDataBounds();
+            const needed = getDataBounds();
+            const cached = await findCachedOsm(needed);
+            if (cached && cached.fresh) {
+                console.log('Using cached OSM data');
+                useOsmData(cached.data, cached.bounds);
+                return;
+            }
+
+            // Small margin (~20 m), so rounding in shared links and tiny moves still hit the cache
+            const pad = 0.0002;
+            const bounds = {
+                west: needed.west - pad, east: needed.east + pad,
+                south: needed.south - pad, north: needed.north + pad
+            };
+            const { west, east, south, north } = bounds;
 
             // Single query for ALL data - ensures perfect alignment
             // Same approach as maps3d.io - all features share the same nodes
@@ -1998,69 +2303,43 @@
             const query = '[out:json][timeout:30];(' +
                 'way["building"](' + bbox + ');' +
                 mp + '["building"](' + bbox + ');' +
+                'way["building:part"](' + bbox + ');' +
+                mp + '["building:part"](' + bbox + ');' +
                 'way["highway"](' + bbox + ');' +
-                'way["natural"="water"](' + bbox + ');' +
-                mp + '["natural"="water"](' + bbox + ');' +
+                'way["natural"~"^(water|wood|tree_row)$"](' + bbox + ');' +
+                mp + '["natural"~"^(water|wood)$"](' + bbox + ');' +
+                'node["natural"="tree"](' + bbox + ');' +
                 'way["waterway"](' + bbox + ');' +
                 'way["landuse"](' + bbox + ');' +
                 mp + '["landuse"](' + bbox + ');' +
                 'way' + leisure + '(' + bbox + ');' +
                 mp + leisure + '(' + bbox + ');' +
                 'way["barrier"="hedge"](' + bbox + ');' +
-                'way["natural"="tree_row"](' + bbox + ');' +
                 ');out geom;';
 
-            // Try multiple Overpass endpoints
-            const endpoints = [
-                'https://overpass-api.de/api/interpreter',
-                'https://overpass.kumi.systems/api/interpreter',
-                'https://z.overpass-api.de/api/interpreter',
-                'https://maps.mail.ru/osm/tools/overpass/api/interpreter'
-            ];
+            const servers = [
+                { url: 'https://ovp.dresel.systems/api/interpreter', regional: true },
+                { url: 'https://overpass-api.de/api/interpreter' },
+                { url: 'https://overpass.private.coffee/api/interpreter' },
+                { url: 'https://maps.vk.com/osm/tools/overpass/api/interpreter' }
+            ].filter(server => !server.regional || boundsContain(EUROPE, bounds));
 
-            let data = null;
-
-            for (let ei = 0; ei < endpoints.length; ei++) {
-                const endpoint = endpoints[ei];
-                try {
-                    console.log('Trying endpoint:', endpoint);
-                    const host = new URL(endpoint).hostname;
-                    setStatus(`Lade OSM-Daten (${host})...`, 'loading');
-                    showLoading('Lade Kartendaten...', `Server ${ei + 1}/${endpoints.length}: ${host}`);
-                    const controller = new AbortController();
-                    const timeoutId = setTimeout(function() { controller.abort(); }, 35000);
-
-                    const response = await fetch(endpoint, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                        body: 'data=' + encodeURIComponent(query),
-                        signal: controller.signal
-                    });
-
-                    if (response.ok) {
-                        const json = await response.json();
-                        clearTimeout(timeoutId);
-                        // Overpass reports timeouts/out-of-memory as a remark with partial data
-                        if (json.remark && /error/i.test(json.remark)) {
-                            console.warn('Endpoint returned incomplete data:', endpoint, json.remark);
-                            continue;
-                        }
-                        data = json;
-                        console.log('Success with endpoint:', endpoint);
-                        break;
-                    } else {
-                        clearTimeout(timeoutId);
-                        console.warn('Endpoint failed:', endpoint, 'HTTP', response.status);
-                    }
-                } catch (err) {
-                    console.warn('Endpoint error:', endpoint, err.message);
+            let data;
+            try {
+                data = await fetchOverpass(servers, query);
+            } catch (err) {
+                if (cached) {
+                    console.warn('All servers failed, using older cached OSM data');
+                    useOsmData(cached.data, cached.bounds);
+                    return;
                 }
+                throw new Error('Alle Kartenserver sind gerade überlastet oder gestört. Bitte versuche es in ein paar Minuten noch einmal.');
             }
+            await storeCachedOsm(bounds, data);
+            useOsmData(data, bounds);
+        }
 
-            if (!data) {
-                throw new Error('OSM-Daten konnten nicht geladen werden. Bitte versuche einen kleineren Bereich oder warte kurz.');
-            }
-
+        function useOsmData(data, bounds) {
             console.log('OSM data received:', data.elements.length, 'elements');
 
             rawData = parseOsm(data.elements);
@@ -2075,10 +2354,7 @@
                 landuseAreas: rawData.landuseAreas.length
             });
 
-            // Process boolean operations to remove overlapping areas
-            processLayerIntersections(rawData);
-
-            loadedBounds = { west, east, south, north };
+            loadedBounds = bounds;
         }
 
         // Wait for terrain tiles to be fully loaded
@@ -2113,8 +2389,177 @@
 
         async function refreshElevation() {
             ensureDataVisible();
+            if (await loadOfficialElevation()) return;
             await waitForTerrainReady();
             await loadElevation();
+        }
+
+        // ========== OFFICIAL DATA ==========
+        // Best source first: official open data through server.py (see PROVIDERS there), then
+        // OpenStreetMap for buildings and Mapbox for terrain. Without server.py only the latter are used.
+        async function fetchOfficial(path, bounds, params = {}) {
+            if (!location.protocol.startsWith('http')) return null;
+            try {
+                const response = await fetch(`api/${path}?${new URLSearchParams({ ...bounds, ...params })}`);
+                if (!response.ok || !(response.headers.get('Content-Type') || '').includes('json')) return null;
+                const result = await response.json();
+                return result.data ? result : null;
+            } catch (err) {
+                console.warn('Official data not available:', path, err.message);
+                return null;
+            }
+        }
+
+        async function loadOfficialBuildings() {
+            if (rawData.officialChecked) return;
+            showLoading('Lade Gebäudemodelle...', 'Amtliche 3D-Daten, beim ersten Mal bis zu zwei Minuten');
+            setStatus('Lade amtliche Gebäudemodelle...', 'loading');
+            const target = rawData;
+            const result = await fetchOfficial('buildings', loadedBounds);
+            target.officialChecked = true;
+            document.getElementById('sourceBuildings').textContent =
+                result ? `${result.attribution}, ergänzt durch © OpenStreetMap-Mitwirkende` : '© OpenStreetMap-Mitwirkende';
+            if (!result) return;
+            target.solids = result.data.map(prepareSolid).filter(Boolean);
+
+            // OpenStreetMap only adds buildings that the official data does not have
+            const known = target.solids.map(b => ({ bbox: b.bbox, areas: b.footprint }));
+            target.buildings = target.buildings.flatMap(b => {
+                const bbox = coordsBBox(b.coords);
+                const overlapping = known.filter(k => bboxOverlap(k.bbox, bbox)).flatMap(k => k.areas);
+                if (!overlapping.length) return [b];
+                const size = areas => areas.reduce((sum, a) => sum + ringSize(a.coords) - a.holes.reduce((h, r) => h + ringSize(r), 0), 0);
+                const rest = subtractAreas([b], overlapping);
+                return size(rest) > 0.7 * size([b]) ? rest.map((area, i) => ({ ...b, ...area, uncounted: b.uncounted || i > 0 })) : [];
+            });
+            console.log('Official buildings:', target.solids.length, '+ OSM:', target.buildings.length);
+        }
+
+        async function loadOfficialElevation() {
+            const bounds = getDataBounds();
+            showLoading('Lade Höhendaten...', 'Amtliches Geländemodell');
+            const result = await fetchOfficial('terrain', bounds, { n: 160 });
+            // Two height sources in one model would leave a step, so it has to cover (nearly) everything
+            const cells = result ? result.data.flat() : [];
+            const complete = cells.length > 0 && cells.filter(v => v === null).length < 0.01 * cells.length;
+            terrainDetail = complete ? 64 : 32;
+            document.getElementById('sourceTerrain').textContent = complete ? result.attribution : '© Mapbox';
+            if (!complete) return false;
+            elevationGrid = result.data;
+            if (cells.includes(null)) fillMissingElevations(elevationGrid);
+            elevationBounds = bounds;
+            updateElevationRange();
+            return true;
+        }
+
+        // Official building -> closed triangle mesh { ground, verts, tris: [[a, b, c, isGround]], footprint, roofs, bbox }.
+        // `closed` is false when the source has gaps; such a building is drawn from its roof areas instead.
+        function prepareSolid(b) {
+            const verts = b.verts.map(([lat, lng, z]) => ({ lat, lng, z }));
+            const origin = verts[0], cosLat = Math.cos(origin.lat * Math.PI / 180);
+            const pts = verts.map(v => [(v.lng - origin.lng) * METERS_PER_DEG * cosLat, (v.lat - origin.lat) * METERS_PER_DEG, v.z - b.ground]);
+
+            let tris = [];
+            for (const [kind, ...rings] of b.polys) {
+                // Newell normal of the outer ring; project onto the plane where the polygon is largest
+                const normal = [0, 0, 0];
+                rings[0].forEach((i, k) => {
+                    const p = pts[i], q = pts[rings[0][(k + 1) % rings[0].length]];
+                    for (let a = 0; a < 3; a++) normal[a] += (p[(a + 1) % 3] - q[(a + 1) % 3]) * (p[(a + 2) % 3] + q[(a + 2) % 3]);
+                });
+                const drop = normal.map(Math.abs).indexOf(Math.max(...normal.map(Math.abs)));
+                const [u, v] = [(drop + 1) % 3, (drop + 2) % 3];
+                const ids = rings.flat(), flat = ids.flatMap(i => [pts[i][u], pts[i][v]]);
+                const holes = [];
+                rings.slice(0, -1).reduce((n, r) => { holes.push(n + r.length); return n + r.length; }, 0);
+                const idx = earcut(flat, holes.length ? holes : null);
+                for (let i = 0; i < idx.length; i += 3) {
+                    const [a, c, d] = [ids[idx[i]], ids[idx[i + 1]], ids[idx[i + 2]]];
+                    if (a === c || c === d || a === d) continue;
+                    const area2 = (pts[c][u] - pts[a][u]) * (pts[d][v] - pts[a][v]) - (pts[c][v] - pts[a][v]) * (pts[d][u] - pts[a][u]);
+                    // Keep the direction of the source polygon
+                    tris.push(area2 * normal[drop] >= 0 ? [a, c, d, kind === 'g'] : [a, d, c, kind === 'g']);
+                }
+            }
+
+            // Points in the middle of a straight edge are skipped by earcut: put them back, so that
+            // neighbouring faces share all their edges
+            const open = () => {
+                const edges = new Map();
+                tris.forEach((t, n) => {
+                    for (let k = 0; k < 3; k++) {
+                        const key = `${t[k]}>${t[(k + 1) % 3]}`;
+                        edges.set(key, [...(edges.get(key) || []), n]);
+                    }
+                });
+                const out = [];
+                for (const [key, list] of edges) {
+                    const [a, c] = key.split('>').map(Number);
+                    if ((edges.get(`${c}>${a}`) || []).length !== list.length) out.push([a, c, list[0]]);
+                }
+                return out;
+            };
+            let gaps = open();
+            for (let round = 0; gaps.length && round < 60; round++) {
+                const ends = new Set(gaps.flatMap(([a, c]) => [a, c]));
+                const done = new Set();
+                let changed = false;
+                for (const [a, c, n] of gaps) {
+                    if (done.has(n)) continue;
+                    const p = pts[a], q = pts[c], d = q.map((x, k) => x - p[k]), len2 = d[0] ** 2 + d[1] ** 2 + d[2] ** 2;
+                    let best = null;
+                    for (const i of ends) {
+                        if (i === a || i === c || tris[n].slice(0, 3).includes(i)) continue;
+                        const w = pts[i].map((x, k) => x - p[k]);
+                        const t = (w[0] * d[0] + w[1] * d[1] + w[2] * d[2]) / len2;
+                        if (t <= 0 || t >= 1 || Math.hypot(...w.map((x, k) => x - t * d[k])) > 0.02) continue;
+                        if (!best || t < best.t) best = { i, t };
+                    }
+                    if (!best) continue;
+                    const k = [0, 1, 2].find(k => tris[n][k] === a && tris[n][(k + 1) % 3] === c);
+                    const third = tris[n][(k + 2) % 3], isGround = tris[n][3];
+                    tris[n] = [a, best.i, third, isGround];
+                    tris.push([best.i, c, third, isGround]);
+                    done.add(n);
+                    changed = true;
+                }
+                if (!changed) break;
+                gaps = open();
+            }
+
+            // Where a building touches itself along an edge, four faces share it. Give each pair of faces
+            // its own midpoint, so that every edge belongs to exactly two faces.
+            for (let round = 0; !gaps.length && round < 100; round++) {
+                const edges = new Map();
+                tris.forEach((t, n) => {
+                    for (let k = 0; k < 3; k++) {
+                        const key = `${t[k]}>${t[(k + 1) % 3]}`;
+                        edges.set(key, [...(edges.get(key) || []), n]);
+                    }
+                });
+                const shared = [...edges].find(([, list]) => list.length > 1);
+                if (!shared) break;
+                const [a, c] = shared[0].split('>').map(Number);
+                const back = edges.get(`${c}>${a}`);
+                shared[1].forEach((n, pair) => {
+                    const mix = k => (verts[a][k] + verts[c][k]) / 2;
+                    const m = verts.push({ lat: mix('lat'), lng: mix('lng'), z: mix('z') }) - 1;
+                    for (const [tri, from, to] of [[n, a, c], [back[pair], c, a]]) {
+                        const t = tris[tri], third = t[([0, 1, 2].find(k => t[k] === from && t[(k + 1) % 3] === to) + 2) % 3];
+                        tris[tri] = [from, m, third, t[3]];
+                        tris.push([m, to, third, t[3]]);
+                    }
+                });
+            }
+
+            const toArea = ([, ...rings]) => ({ coords: rings[0].map(i => verts[i]), holes: rings.slice(1).map(r => r.map(i => verts[i])) });
+            const footprint = unionAreas(b.polys.filter(poly => poly[0] === 'g').map(toArea));
+            if (!footprint.length) return null;
+            return {
+                ground: b.ground, verts, tris, closed: gaps.length === 0, footprint, bbox: coordsBBox(verts),
+                groundVerts: [...new Set(tris.filter(t => t[3]).flatMap(t => t.slice(0, 3)))],
+                roofs: b.polys.filter(poly => poly[0] === 'r').map(poly => poly.slice(1))
+            };
         }
 
         async function loadElevation() {
@@ -2148,7 +2593,13 @@
                 fillMissingElevations(elevationGrid);
             }
             elevationBounds = bounds;
+            updateElevationRange();
 
+            console.log('[Elevation] Done in', Math.round(performance.now() - t0), 'ms, range:',
+                minElev.toFixed(1), '–', maxElev.toFixed(1), 'm');
+        }
+
+        function updateElevationRange() {
             // Min/max over the model area only (the grid may cover more when rotated)
             minElev = 0;
             let lo = Infinity, hi = -Infinity;
@@ -2162,9 +2613,6 @@
             }
             minElev = lo;
             maxElev = hi;
-
-            console.log('[Elevation] Done in', Math.round(performance.now() - t0), 'ms, range:',
-                minElev.toFixed(1), '–', maxElev.toFixed(1), 'm');
         }
 
         // Replace null grid values with the average of their valid neighbours (repeated until full)
@@ -2316,7 +2764,9 @@
         // height functions. Triangle edges longer than maxEdge (projected units, 0 = off) are
         // split so the surfaces follow the terrain. Side walls are created from the boundary
         // edges of the final triangulation, so the shell stays watertight.
-        function addAreaSlab(mesh, area, project, bottomAt, topAt, maxEdge = 0) {
+        // `creases` are functions giving the signed distance (mm) of a point to a straight line;
+        // triangles are cut along these lines, so ridges and hips become edges of the mesh.
+        function addAreaSlab(mesh, area, project, bottomAt, topAt, maxEdge = 0, creases = []) {
             const rings = [area.coords, ...(area.holes || [])].filter(r => r.length >= 3);
             if (!rings.length || rings[0] !== area.coords) return;
 
@@ -2347,6 +2797,37 @@
                 tris.push([indices[i], indices[i + 1], indices[i + 2]]);
             }
             if (signedArea > 0) tris = tris.map(([a, b, c]) => [a, c, b]);
+
+            for (const distance of creases) {
+                const d = [];
+                const dist = i => d[i] ??= (x => Math.abs(x) < 1e-3 ? 0 : x)(distance(verts[i]));
+                const cuts = new Map();
+                const cutEdge = (i1, i2) => {
+                    const key = i1 < i2 ? `${i1}-${i2}` : `${i2}-${i1}`;
+                    if (!cuts.has(key)) {
+                        const [a, b] = i1 < i2 ? [i1, i2] : [i2, i1];
+                        const t = dist(a) / (dist(a) - dist(b));
+                        const mix = k => verts[a][k] + t * (verts[b][k] - verts[a][k]);
+                        verts.push({ x: mix('x'), z: mix('z'), lat: mix('lat'), lng: mix('lng') });
+                        d[verts.length - 1] = 0;
+                        cuts.set(key, verts.length - 1);
+                    }
+                    return cuts.get(key);
+                };
+                tris = tris.flatMap(tri => {
+                    const side = tri.map(i => Math.sign(dist(i)));
+                    if (!side.includes(1) || !side.includes(-1)) return [tri];
+                    // Rotate so that the first corner is alone on its side (or the one on the line)
+                    const r = side.includes(0) ? side.indexOf(0) : side.findIndex((v, k) => side.filter(o => o === v).length === 1);
+                    const [a, b, c] = [tri[r], tri[(r + 1) % 3], tri[(r + 2) % 3]];
+                    if (side.includes(0)) {
+                        const m = cutEdge(b, c);
+                        return [[a, b, m], [a, m, c]];
+                    }
+                    const ab = cutEdge(a, b), ac = cutEdge(a, c);
+                    return [[a, ab, ac], [ab, b, c], [ab, c, ac]];
+                });
+            }
 
             // Split long edges for terrain following. The decision is made per edge, so both
             // triangles sharing an edge split it at the same midpoint and the mesh stays conforming.
@@ -2438,43 +2919,6 @@
             });
         }
 
-        // Closed ribbon along a polyline (roads, rivers, hedges): bottom follows baseAt, top is h above
-        function addRibbon(mesh, coords, project, halfW, baseAt, h) {
-            const n = coords.length;
-            if (n < 2) return;
-
-            const left = [], right = [], yBase = [];
-            for (let i = 0; i < n; i++) {
-                const p = project(coords[i]);
-                const pn = project(coords[Math.min(i + 1, n - 1)]);
-                const pp = project(coords[Math.max(i - 1, 0)]);
-
-                const dx = pn.x - pp.x, dz = pn.z - pp.z;
-                const len = Math.sqrt(dx * dx + dz * dz) || 1;
-                const ox = -dz / len * halfW, oz = dx / len * halfW;
-
-                left.push([p.x - ox, p.z - oz]);
-                right.push([p.x + ox, p.z + oz]);
-                yBase.push(baseAt(coords[i]));
-            }
-
-            const Lp = (i, y) => [left[i][0], y, left[i][1]];
-            const Rp = (i, y) => [right[i][0], y, right[i][1]];
-
-            for (let i = 0; i < n - 1; i++) {
-                const b0 = yBase[i], b1 = yBase[i + 1], t0 = b0 + h, t1 = b1 + h;
-                mesh.addQuad(Lp(i, t0), Rp(i, t0), Rp(i + 1, t1), Lp(i + 1, t1));       // top
-                mesh.addQuad(Lp(i, b0), Lp(i + 1, b1), Rp(i + 1, b1), Rp(i, b0));       // bottom
-                mesh.addQuad(Lp(i + 1, b1), Lp(i, b0), Lp(i, t0), Lp(i + 1, t1));       // left wall
-                mesh.addQuad(Rp(i, b0), Rp(i + 1, b1), Rp(i + 1, t1), Rp(i, t0));       // right wall
-            }
-
-            // End caps
-            const y0 = yBase[0], yLast = yBase[n - 1];
-            mesh.addQuad(Lp(0, y0), Rp(0, y0), Rp(0, y0 + h), Lp(0, y0 + h));
-            mesh.addQuad(Rp(n - 1, yLast), Lp(n - 1, yLast), Lp(n - 1, yLast + h), Rp(n - 1, yLast + h));
-        }
-
         // Base plate: flat padding ring around the terrain surface, built as one conforming
         // height field (the step between ring and terrain is a STEP-wide vertical strip).
         function addBase(mesh, layout, heights, baseTop, baseBottom) {
@@ -2523,8 +2967,8 @@
 
             const paddingMm = parseFloat(document.getElementById('sliderPadding').value);
             const activeFrameBtn = document.querySelector('.frame-btn.active');
-            const frameW = parseInt(activeFrameBtn?.dataset.w || 0);
-            const frameH = parseInt(activeFrameBtn?.dataset.h || 0);
+            const frameW = parseFloat(activeFrameBtn?.dataset.w || 0);
+            const frameH = parseFloat(activeFrameBtn?.dataset.h || 0);
 
             let width, depth, contentSf;
             if (frameW > 0 && frameH > 0) {
@@ -2535,10 +2979,10 @@
                 const pad = Math.min(paddingMm, Math.min(width, depth) * 0.45);
                 contentSf = Math.min((width - 2 * pad) / realWidthM, (depth - 2 * pad) / realDepthM);
             } else {
-                // Free mode - longest side (including padding) is the model size
-                const size = parseFloat(document.getElementById('sliderModelSize').value);
+                // Free mode - the entered side, else the longest one, includes the padding
+                const size = frameW || frameH || parseFloat(document.getElementById('sliderModelSize').value);
                 const pad = Math.min(paddingMm, size * 0.45);
-                contentSf = (size - 2 * pad) / Math.max(realWidthM, realDepthM);
+                contentSf = (size - 2 * pad) / (frameW ? realWidthM : frameH ? realDepthM : Math.max(realWidthM, realDepthM));
                 width = realWidthM * contentSf + 2 * pad;
                 depth = realDepthM * contentSf + 2 * pad;
             }
@@ -2552,6 +2996,512 @@
                     z: -(c.lat - centerLat) * METERS_PER_DEG * contentSf
                 })
             };
+        }
+
+        // Convex hull (counterclockwise) of points with x/y
+        function convexHull(points) {
+            const pts = [...points].sort((a, b) => a.x - b.x || a.y - b.y);
+            const half = list => {
+                const out = [];
+                for (const p of list) {
+                    while (out.length >= 2) {
+                        const [a, b] = out.slice(-2);
+                        if ((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x) > 0) break;
+                        out.pop();
+                    }
+                    out.push(p);
+                }
+                return out.slice(0, -1);
+            };
+            return [...half(pts), ...half(pts.reverse())];
+        }
+
+        // Which roof shapes are built how. `ridge` shapes rise from the two long sides, `hip` shapes
+        // from all four sides. The profile maps the distance from the eaves (0) to the ridge (1) to
+        // the relative height, given as corner points. Everything unknown becomes a flat roof.
+        const STRAIGHT = [[0, 0], [1, 1]];
+        const ROUND = [0, 0.04, 0.15, 0.35, 0.65, 1].map(t => [t, Math.sqrt(1 - (1 - t) ** 2)]);
+        const ROOF_SHAPES = {
+            gabled: { type: 'ridge', profile: STRAIGHT },
+            saltbox: { type: 'ridge', profile: STRAIGHT },
+            double_saltbox: { type: 'ridge', profile: [[0, 0], [0.5, 1], [1, 1]] },
+            gambrel: { type: 'ridge', profile: [[0, 0], [0.35, 0.7], [1, 1]] },
+            round: { type: 'ridge', profile: ROUND },
+            hipped: { type: 'hip', profile: STRAIGHT },
+            side_hipped: { type: 'hip', profile: STRAIGHT },
+            'half-hipped': { type: 'hip', profile: STRAIGHT, gable: 0.5 },
+            quadruple_saltbox: { type: 'hip', profile: [[0, 0], [0.5, 1], [1, 1]] },
+            mansard: { type: 'hip', profile: [[0, 0], [0.35, 0.7], [1, 1]] },
+            skillion: { type: 'slope' },
+            pyramidal: { type: 'center' },
+            cone: { type: 'center' },
+            dome: { type: 'center', dome: true },
+            onion: { type: 'center', dome: true }
+        };
+
+        // Heights of a building in meters: { eaves, total, rise(c), creases, maxEdge }.
+        // rise() is the roof height above the eaves at a model coordinate, creases are the lines (signed
+        // distance in meters) where the roof changes its slope. Works on the whole footprint, so pieces
+        // of a building that was cut still get the right part of the roof.
+        function buildingShape(b) {
+            const flat = height => ({ eaves: height, total: height, rise: () => 0, creases: [], maxEdge: Infinity });
+            const tagged = b.height || b.body || 10;
+            const spec = ROOF_SHAPES[b.roof.shape];
+            if (!spec) return flat(tagged);
+
+            const origin = b.coords[0], cosLat = Math.cos(origin.lat * Math.PI / 180);
+            const local = c => ({ x: (c.lng - origin.lng) * METERS_PER_DEG * cosLat, y: (c.lat - origin.lat) * METERS_PER_DEG });
+            const hull = convexHull(b.coords.map(local));
+            if (hull.length < 3) return flat(tagged);
+
+            // Smallest rectangle around the footprint: axis u along the long side, v across
+            let box = null;
+            hull.forEach((p, i) => {
+                const q = hull[(i + 1) % hull.length], len = Math.hypot(q.x - p.x, q.y - p.y);
+                if (len < 1e-6) return;
+                const ux = (q.x - p.x) / len, uy = (q.y - p.y) / len;
+                const us = hull.map(h => h.x * ux + h.y * uy), vs = hull.map(h => -h.x * uy + h.y * ux);
+                const [u0, u1, v0, v1] = [Math.min(...us), Math.max(...us), Math.min(...vs), Math.max(...vs)];
+                if (!box || (u1 - u0) * (v1 - v0) < box.size - 1e-6) {
+                    box = { size: (u1 - u0) * (v1 - v0), ux, uy, uc: (u0 + u1) / 2, vc: (v0 + v1) / 2, hu: (u1 - u0) / 2, hv: (v1 - v0) / 2 };
+                }
+            });
+            if (!box || box.hu < 0.5 || box.hv < 0.5) return flat(tagged);
+            const turn = () => {
+                box = { ...box, ux: -box.uy, uy: box.ux, uc: box.vc, vc: -box.uc, hu: box.hv, hv: box.hu };
+            };
+            if (box.hu < box.hv) turn();
+
+            // Compass direction (the way the roof slopes down) as a vector in the model frame
+            let down = null;
+            if (b.roof.direction !== null && b.roof.direction !== undefined) {
+                const a = b.roof.direction * Math.PI / 180, f = getFrame();
+                const x = Math.sin(a), y = Math.cos(a);
+                down = { x: x * f.cos + y * f.sin, y: -x * f.sin + y * f.cos };
+            }
+            if (spec.type === 'ridge') {
+                // A gabled roof slopes down perpendicular to its ridge
+                if (down ? Math.abs(down.x * box.ux + down.y * box.uy) > Math.SQRT1_2 : b.roof.across) turn();
+            }
+
+            // One ridge does not fit L- or U-shaped footprints
+            const size = ringSize(b.coords) * METERS_PER_DEG * METERS_PER_DEG * cosLat;
+            if (size < 0.7 * box.size && spec.type !== 'center') return flat(tagged);
+
+            const uv = c => {
+                const p = local(c);
+                return { u: p.x * box.ux + p.y * box.uy - box.uc, v: -p.x * box.uy + p.y * box.ux - box.vc };
+            };
+            const { hu, hv } = box;
+            const slope = run => run * Math.tan((b.roof.angle > 0 && b.roof.angle < 80 ? b.roof.angle : 35) * Math.PI / 180);
+            let share, creases = [], defaultHeight, maxEdge = Infinity; // share: relative roof height 0..1
+
+            if (spec.type === 'slope') {
+                if (!down) return flat(tagged);
+                const along = c => { const p = local(c); return -(p.x * down.x + p.y * down.y); };
+                const ds = b.coords.map(along), lo = Math.min(...ds), hi = Math.max(...ds);
+                share = c => (along(c) - lo) / (hi - lo);
+                defaultHeight = b.roof.angle ? slope(hi - lo) : Math.min((hi - lo) * 0.2, 4);
+            } else if (spec.type === 'center') {
+                const cx = hull.reduce((sum, p) => sum + p.x, 0) / hull.length, cy = hull.reduce((sum, p) => sum + p.y, 0) / hull.length;
+                // Inward distance to every hull edge, 1 at the center and 0 on the edge
+                const edges = hull.map((p, i) => {
+                    const q = hull[(i + 1) % hull.length], len = Math.hypot(q.x - p.x, q.y - p.y) || 1;
+                    const nx = -(q.y - p.y) / len, ny = (q.x - p.x) / len;
+                    return { nx, ny, px: p.x, py: p.y, d: (cx - p.x) * nx + (cy - p.y) * ny };
+                }).filter(e => e.d > 1e-3);
+                const inner = c => {
+                    const p = local(c);
+                    return Math.max(0, Math.min(1, ...edges.map(e => ((p.x - e.px) * e.nx + (p.y - e.py) * e.ny) / e.d)));
+                };
+                share = spec.dome ? c => Math.sqrt(1 - (1 - inner(c)) ** 2) : inner;
+                creases = hull.map(h => {
+                    const len = Math.hypot(h.x - cx, h.y - cy) || 1;
+                    return c => { const p = local(c); return ((p.x - cx) * (h.y - cy) - (p.y - cy) * (h.x - cx)) / len; };
+                });
+                const radius = Math.min(...edges.map(e => e.d));
+                if (spec.dome) maxEdge = radius / 4;
+                defaultHeight = spec.dome ? radius : slope(radius);
+            } else {
+                const bend = t => {
+                    const k = Math.max(1, spec.profile.findIndex(([x]) => x >= t));
+                    const [[x0, y0], [x1, y1]] = [spec.profile[k - 1], spec.profile[k]];
+                    return y0 + (y1 - y0) * (t - x0) / (x1 - x0);
+                };
+                const hip = spec.type === 'hip', gable = spec.gable || 0;
+                // Distance from the eaves, 0..1
+                const inset = ({ u, v }) => Math.max(0, Math.min(1, 1 - Math.abs(v) / hv, hip ? gable + (hu - Math.abs(u)) / hv : 1));
+                share = c => bend(inset(uv(c)));
+                creases.push(c => uv(c).v);
+                for (const [t] of spec.profile.slice(1, -1)) {
+                    creases.push(c => uv(c).v - (1 - t) * hv, c => uv(c).v + (1 - t) * hv);
+                    if (hip && t > gable) {
+                        const u0 = hu - (t - gable) * hv;
+                        creases.push(c => uv(c).u - u0, c => uv(c).u + u0);
+                    }
+                }
+                if (hip) {
+                    const off = hu - (1 - gable) * hv; // end of the ridge
+                    for (const su of [1, -1]) {
+                        creases.push(c => uv(c).u - su * off);
+                        for (const sv of [1, -1]) creases.push(c => { const p = uv(c); return (su * p.u - off - sv * p.v) * Math.SQRT1_2; });
+                    }
+                }
+                defaultHeight = slope(hv);
+            }
+
+            // Without a total height the roof comes on top of the levels
+            let roofHeight = b.roof.height || defaultHeight;
+            if (b.height) roofHeight = Math.min(roofHeight, b.height * (b.roof.height ? 1 : 0.6));
+            const eaves = b.height ? b.height - roofHeight : (b.body || 10);
+            return { eaves, total: eaves + roofHeight, rise: c => roofHeight * share(c), creases, maxEdge };
+        }
+
+        // Official building: walls and roof as surveyed, the bottom follows the terrain
+        function addSolid(mesh, solid, { project, chw, chd }, surfaceAt, { layerHeight, bottom, scale }) {
+            const surface = solid.verts.map(surfaceAt);
+            const isGround = new Set(solid.groundVerts);
+            const base = Math.min(...solid.groundVerts.map(i => surface[i]));
+            const roofY = (z, surf) => Math.max(base + layerHeight + (z - solid.ground) * scale, surf + layerHeight + MIN_HEIGHT);
+
+            // For gaps in the source: one closed block per roof area
+            const addBlocks = () => {
+                for (const rings of solid.roofs) {
+                    const zAt = planeOf(rings[0].map(i => solid.verts[i]));
+                    const area = { coords: rings[0].map(i => solid.verts[i]), holes: rings.slice(1).map(r => r.map(i => solid.verts[i])) };
+                    for (const piece of clipArea(area, selectedBounds)) {
+                        mesh.nextShape();
+                        addAreaSlab(mesh, piece, project, () => bottom, p => roofY(zAt(p), surfaceAt(p)));
+                    }
+                }
+            };
+            if (!solid.closed) return addBlocks();
+
+            const points = solid.verts.map((v, i) => {
+                const p = project(v);
+                return [p.x, isGround.has(i) ? bottom : roofY(v.z, surface[i]), p.z];
+            });
+            let polys = { points, tris: solid.tris.map(t => t.slice(0, 3)) };
+            if (points.some(p => Math.abs(p[0]) > chw || Math.abs(p[2]) > chd)) {
+                for (const [axis, sign, limit] of [[0, 1, chw], [0, -1, chw], [2, 1, chd], [2, -1, chd]]) {
+                    polys = clipClosedMesh(polys, axis, sign, limit);
+                }
+            }
+            if (!polys.tris.length) return;
+            if (polys.points !== points && !isClosed(polys.tris)) return addBlocks();
+            mesh.nextShape();
+            const ids = new Map();
+            const id = i => {
+                if (!ids.has(i)) ids.set(i, mesh.addVertex(...polys.points[i]));
+                return ids.get(i);
+            };
+            for (const [a, b, c] of polys.tris) mesh.addTriangleIndices(id(a), id(b), id(c));
+        }
+
+        // Every edge is used exactly once in each direction
+        function isClosed(tris) {
+            const edges = new Set(tris.flatMap(([a, b, c]) => [`${a}>${b}`, `${b}>${c}`, `${c}>${a}`]));
+            return edges.size === tris.length * 3 && [...edges].every(key => edges.has(key.split('>').reverse().join('>')));
+        }
+
+        // Height function of the plane through a ring
+        function planeOf(ring) {
+            const o = ring[0];
+            let best = null;
+            for (let i = 1; i < ring.length - 1; i++) {
+                const p = ring[i], q = ring[i + 1];
+                const det = (p.lng - o.lng) * (q.lat - o.lat) - (q.lng - o.lng) * (p.lat - o.lat);
+                if (!best || Math.abs(det) > Math.abs(best.det)) best = { p, q, det };
+            }
+            if (!best || !best.det) return () => o.z;
+            const { p, q, det } = best;
+            const a = ((p.z - o.z) * (q.lat - o.lat) - (q.z - o.z) * (p.lat - o.lat)) / det;
+            const b = ((p.lng - o.lng) * (q.z - o.z) - (q.lng - o.lng) * (p.z - o.z)) / det;
+            return c => o.z + a * (c.lng - o.lng) + b * (c.lat - o.lat);
+        }
+
+        // Cut a closed mesh at the plane sign * coordinate = limit and close the cut again
+        function clipClosedMesh({ points, tris }, axis, sign, limit) {
+            const dist = points.map(p => limit - sign * p[axis]).map(d => Math.abs(d) < 1e-5 ? 0 : d);
+            if (dist.every(d => d >= 0)) return { points, tris };
+            points = [...points];
+            const cuts = new Map(), out = [], next = new Map();
+            const cut = (i, j) => {
+                const key = i < j ? `${i}-${j}` : `${j}-${i}`;
+                if (!cuts.has(key)) {
+                    const [a, b] = i < j ? [i, j] : [j, i], t = dist[a] / (dist[a] - dist[b]);
+                    const p = points[a].map((x, k) => x + t * (points[b][k] - x));
+                    p[axis] = sign * limit;
+                    points.push(p);
+                    cuts.set(key, points.length - 1);
+                }
+                return cuts.get(key);
+            };
+            for (const tri of tris) {
+                const poly = [];
+                for (let k = 0; k < 3; k++) {
+                    const i = tri[k], j = tri[(k + 1) % 3];
+                    if (dist[i] >= 0) poly.push(i);
+                    if (dist[i] * dist[j] < 0) poly.push(cut(i, j));
+                }
+                if (poly.length < 3 || tri.every(i => dist[i] <= 0)) continue;
+                for (let k = 1; k < poly.length - 1; k++) out.push([poly[0], poly[k], poly[k + 1]]);
+            }
+            // Edges without a partner lie in the cut plane; chained together they outline the cap
+            const edges = new Map();
+            for (const [a, b, c] of out) for (const [p, q] of [[a, b], [b, c], [c, a]]) edges.set(`${p}>${q}`, (edges.get(`${p}>${q}`) || 0) + 1);
+            for (const [key, count] of edges) {
+                const [p, q] = key.split('>').map(Number);
+                for (let n = (edges.get(`${q}>${p}`) || 0); n < count; n++) next.set(q, [...(next.get(q) || []), p]);
+            }
+            const [u, v] = axis === 0 ? [2, 1] : [0, 1];
+            const size = loop => loop.reduce((sum, i, k) => {
+                const p = points[i], q = points[loop[(k + 1) % loop.length]];
+                return sum + p[u] * q[v] - q[u] * p[v];
+            }, 0);
+            for (const start of next.keys()) {
+                while (next.get(start)?.length) {
+                    const loop = [];
+                    let i = start;
+                    do {
+                        loop.push(i);
+                        i = next.get(i)?.pop();
+                    } while (i !== undefined && i !== start);
+                    if (i === undefined || loop.length < 3) continue;
+                    // Fan-free triangulation that keeps every point of the outline
+                    const idx = earcut(loop.flatMap(k => [points[k][u], points[k][v]]));
+                    const cap = [];
+                    for (let k = 0; k < idx.length; k += 3) cap.push([loop[idx[k]], loop[idx[k + 1]], loop[idx[k + 2]]]);
+                    const turn = cap.length && Math.sign(size(cap[0])) !== Math.sign(size(loop));
+                    out.push(...restoreOutline(cap.map(t => turn ? [t[0], t[2], t[1]] : t), loop));
+                }
+            }
+            return { points, tris: out };
+        }
+
+        // Earcut leaves out points on straight edges: split the triangles there, so that the
+        // triangulation has exactly the edges of the loop as its outline
+        function restoreOutline(tris, loop) {
+            const at = new Map(loop.map((i, k) => [i, k]));
+            const result = [];
+            const stack = [...tris];
+            const inner = new Set(tris.flatMap(([a, b, c]) => [`${a}>${b}`, `${b}>${c}`, `${c}>${a}`]));
+            while (stack.length) {
+                const t = stack.pop();
+                let split = false;
+                for (let k = 0; k < 3 && !split; k++) {
+                    const a = t[k], b = t[(k + 1) % 3], c = t[(k + 2) % 3];
+                    const step = (at.get(b) - at.get(a) + loop.length) % loop.length;
+                    if (step === 1 || inner.has(`${b}>${a}`)) continue;
+                    const mid = loop[(at.get(a) + 1) % loop.length];
+                    if (mid === c) continue;
+                    inner.add(`${mid}>${c}`).add(`${c}>${mid}`);
+                    stack.push([a, mid, c], [mid, b, c]);
+                    split = true;
+                }
+                if (!split) result.push(t);
+            }
+            return result;
+        }
+
+        // Small round solid: cone for needle trees, rounded crown otherwise. Profile: [radius, height] shares.
+        const TREE_PROFILES = {
+            needle: [[1, 0]],
+            broad: [[0.7, 0], [1, 0.35], [0.75, 0.75]]
+        };
+        function addTree(mesh, x, z, radius, yBottom, yTop, needle) {
+            const SIDES = 8;
+            const rings = TREE_PROFILES[needle ? 'needle' : 'broad'].map(([r, h]) =>
+                Array.from({ length: SIDES }, (_, i) => {
+                    const a = 2 * Math.PI * i / SIDES;
+                    return mesh.addVertex(x + Math.cos(a) * radius * r, yBottom + (yTop - yBottom) * h, z + Math.sin(a) * radius * r);
+                }));
+            const bottom = mesh.addVertex(x, yBottom, z), top = mesh.addVertex(x, yTop, z);
+            for (let i = 0; i < SIDES; i++) {
+                const j = (i + 1) % SIDES;
+                mesh.addTriangleIndices(bottom, rings[0][i], rings[0][j]);
+                for (let k = 0; k < rings.length - 1; k++) {
+                    mesh.addTriangleIndices(rings[k][i], rings[k + 1][i], rings[k + 1][j]);
+                    mesh.addTriangleIndices(rings[k][i], rings[k + 1][j], rings[k][j]);
+                }
+                const last = rings[rings.length - 1];
+                mesh.addTriangleIndices(last[i], top, last[j]);
+            }
+        }
+
+        const MIN_TREE_MM = 1.2;     // smallest printable crown diameter
+        const MAX_FOREST_TREES = 2500;
+
+        // Trees to print: { x, z, lat, lng, radius, height, needle } in mm. Crowns never touch each
+        // other, buildings or the border; forests are filled with a slightly irregular pattern.
+        function placeTrees(layout, bounds, parts, size) {
+            const { project, contentSf, chw, chd } = layout;
+            const placed = [], grid = new Map(), CELL = 4;
+            const solidAreas = parts.solids.flatMap(o => o.areas.map(area => ({ area, bbox: coordsBBox(area.coords) })));
+            const buildings = [...parts.buildings, ...parts.walls, ...solidAreas].map(b => {
+                const { west, east, south, north } = b.bbox;
+                const a = project({ lat: north, lng: west }), c = project({ lat: south, lng: east });
+                return { x0: a.x, x1: c.x, z0: a.z, z1: c.z, rings: [b.area.coords, ...b.area.holes].map(r => r.map(project)) };
+            });
+            const buildingGrid = new Map();
+            for (const b of buildings) {
+                for (let i = Math.floor(b.x0 / CELL); i <= Math.floor(b.x1 / CELL); i++) {
+                    for (let j = Math.floor(b.z0 / CELL); j <= Math.floor(b.z1 / CELL); j++) {
+                        const key = `${i},${j}`;
+                        if (!buildingGrid.has(key)) buildingGrid.set(key, []);
+                        buildingGrid.get(key).push(b);
+                    }
+                }
+            }
+            const cellsAround = (x, z, r) => {
+                const keys = [];
+                for (let i = Math.floor((x - r) / CELL); i <= Math.floor((x + r) / CELL); i++) {
+                    for (let j = Math.floor((z - r) / CELL); j <= Math.floor((z + r) / CELL); j++) keys.push(`${i},${j}`);
+                }
+                return keys;
+            };
+            const hitsBuilding = (b, x, z, r) => {
+                if (x + r < b.x0 || x - r > b.x1 || z + r < b.z0 || z - r > b.z1) return false;
+                let inside = false;
+                for (const ring of b.rings) {
+                    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+                        const p = ring[i], q = ring[j], dx = q.x - p.x, dz = q.z - p.z;
+                        const t = Math.max(0, Math.min(1, ((x - p.x) * dx + (z - p.z) * dz) / (dx * dx + dz * dz || 1)));
+                        if (Math.hypot(p.x + t * dx - x, p.z + t * dz - z) < r) return true;
+                        if ((p.z > z) !== (q.z > z) && x < dx * (z - p.z) / dz + p.x) inside = !inside;
+                    }
+                }
+                return inside;
+            };
+            const dims = t => ({
+                radius: Math.max(t.crown * contentSf * size, MIN_TREE_MM) / 2,
+                height: Math.max(t.height * contentSf * size, MIN_TREE_MM)
+            });
+            const tryPlace = (c, t) => {
+                const { x, z } = project(c), { radius, height } = dims(t);
+                if (Math.abs(x) + radius > chw || Math.abs(z) + radius > chd) return;
+                const keys = cellsAround(x, z, radius);
+                if (keys.some(k => (grid.get(k) || []).some(o => Math.hypot(o.x - x, o.z - z) < (o.radius + radius) * 1.02))) return;
+                if (keys.some(k => (buildingGrid.get(k) || []).some(b => hitsBuilding(b, x, z, radius)))) return;
+                const tree = { x, z, lat: c.lat, lng: c.lng, radius, height, needle: t.needle };
+                placed.push(tree);
+                keys.forEach(k => grid.has(k) ? grid.get(k).push(tree) : grid.set(k, [tree]));
+            };
+
+            modelData.trees.forEach(t => tryPlace(t, t));
+
+            // Forests: only where the surface is green (not on roads or water)
+            const forest = { crown: 8, height: 14 };
+            const perMm = { lat: 1 / (METERS_PER_DEG * contentSf), lng: (bounds.east - bounds.west) / (2 * chw) };
+            const mm2 = parts.woods.reduce((sum, w) => sum + ringSize(w.area.coords), 0) / (perMm.lat * perMm.lng);
+            const step = Math.max(dims(forest).radius * 2 * 1.15, Math.sqrt(mm2 / MAX_FOREST_TREES));
+            let seed = 1;
+            const random = () => (seed = seed * 16807 % 2147483647) / 2147483647; // same pattern every time
+            for (const { area, needle } of parts.woods) {
+                const box = coordsBBox(area.coords);
+                let row = 0;
+                for (let lat = box.south; lat <= box.north; lat += step * 0.87 * perMm.lat, row++) {
+                    for (let lng = box.west + (row % 2) * step / 2 * perMm.lng; lng <= box.east; lng += step * perMm.lng) {
+                        const c = {
+                            lat: lat + (random() - 0.5) * 0.12 * step * perMm.lat,
+                            lng: lng + (random() - 0.5) * 0.12 * step * perMm.lng
+                        };
+                        const scale = 0.85 + random() * 0.3;
+                        if (!pointInRing(c.lat, c.lng, area.coords) || area.holes.some(h => pointInRing(c.lat, c.lng, h))) continue;
+                        tryPlace(c, { crown: forest.crown, height: forest.height * scale, needle });
+                    }
+                }
+            }
+            return placed;
+        }
+
+        // Divide the model area into pieces that never overlap, using the printed line widths.
+        // Priority: buildings > roads > water > green > landuse > ground (everything left over).
+        let surfaceCache = null;
+        function getSurfaceParts(bounds, contentSf, minWallMm, layers) {
+            const key = JSON.stringify([bounds, contentSf, minWallMm, layers]);
+            if (surfaceCache && surfaceCache.data === modelData && surfaceCache.key === key) return surfaceCache.parts;
+            const t0 = performance.now();
+
+            const clipped = areas => areas.flatMap(a => clipArea(a, bounds));
+            const lines = items => items.flatMap(l => clipLine(l.coords, bounds)
+                .map(part => lineToPolygon(part, Math.max(l.width * contentSf, minWallMm) / contentSf)).filter(Boolean));
+
+            const sources = {
+                roads: layers.roads ? lines(modelData.roads) : [],
+                water: layers.water ? [...modelData.waterAreas, ...lines(modelData.waterways)] : [],
+                green: layers.green ? [...modelData.greenAreas, ...lines(modelData.greenways)] : [],
+                landuse: layers.landuse ? modelData.landuseAreas : [],
+                ground: [boundsToArea(bounds)]
+            };
+
+            // Official buildings inside the model area; they come first, OSM only fills the gaps
+            const allSolids = layers.buildings ? modelData.solids.map(solid => {
+                const verts = solid.verts;
+                const footprint = solid.groundVerts.length ? unionAreas(solid.tris.filter(t => t[3])
+                    .map(t => ({ coords: [verts[t[0]], verts[t[1]], verts[t[2]]], holes: [] }))) : [];
+                return { solid, bbox: coordsBBox(verts), footprint, areas: clipped(footprint) };
+            }).filter(o => o.areas.length) : [];
+            const thinWalls = new Set(allSolids.filter(({ footprint }) => {
+                const { width, length } = stripSize(footprint);
+                return width * contentSf < minWallMm && length > 10 * width;
+            }));
+            const solids = allSolids.filter(o => !thinWalls.has(o));
+            const parts = { buildings: [], solids, walls: [] };
+            const official = solids.flatMap(o => o.areas);
+            let taken = unionAreas(official);
+            if (layers.buildings) {
+                // Where buildings overlap, the taller one wins
+                const shapes = new Map(modelData.buildings.map(b => [b, buildingShape(b)]));
+                for (const b of [...modelData.buildings].sort((a, b) => shapes.get(b).total - shapes.get(a).total)) {
+                    const bbox = coordsBBox(b.coords);
+                    const taller = parts.buildings.filter(o => bboxOverlap(o.bbox, bbox)).map(o => o.area);
+                    for (const area of subtractAreas(clipArea(b, bounds), taller).flatMap(printableAreas)) {
+                        parts.buildings.push({ area, bbox: coordsBBox(area.coords), building: b, shape: shapes.get(b) });
+                    }
+                }
+                taken = unionAreas([...official, ...parts.buildings.map(o => o.area)]);
+            }
+            // Walls too thin to print: each roof section widened to the minimum, the highest first
+            const obstacles = (thinWalls.size ? taken : []).map(area => ({ area, bbox: coordsBBox(area.coords) }));
+            for (const { solid } of thinWalls) {
+                const sections = solid.roofs.map(rings => {
+                    const [coords, ...holes] = rings.map(ring => ring.map(i => solid.verts[i]));
+                    const plane = planeOf(coords), heights = coords.map(c => c.z);
+                    const low = Math.min(...heights), top = Math.max(...heights);
+                    return { area: { coords, holes }, zAt: c => Math.max(low, Math.min(top, plane(c))), top };
+                }).sort((a, b) => b.top - a.top);
+                for (const { area, zAt } of sections) {
+                    const missing = minWallMm / contentSf - stripSize([area]).width;
+                    for (const wide of clipped(offsetAreas([area], Math.max(0, missing / 2)))) {
+                        const bbox = coordsBBox(wide.coords);
+                        const near = [...obstacles, ...parts.walls].filter(o => bboxOverlap(o.bbox, bbox)).map(o => o.area);
+                        parts.walls.push(...subtractAreas([wide], near).flatMap(printableAreas)
+                            .map(piece => ({ area: piece, bbox: coordsBBox(piece.coords), solid, zAt })));
+                    }
+                }
+            }
+            if (parts.walls.length) taken = unionAreas([...taken, ...parts.walls.map(o => o.area)]);
+            for (const [name, areas] of Object.entries(sources)) {
+                let joined = unionAreas(areas);
+                if (name === 'roads') {
+                    // Close gaps between roads that are too narrow to print
+                    const gap = NOZZLE_LINE / 2 / contentSf;
+                    joined = unionAreas([...joined, ...offsetAreas(offsetAreas(joined, gap), -gap)]);
+                }
+                const inside = clipped(joined);
+                parts[name] = subtractAreas(inside, taken).flatMap(printableAreas);
+                taken = unionAreas([...taken, ...inside]);
+            }
+            // Forest without roads and water, not a surface of its own but the place for forest trees
+            const free = [...parts.roads, ...parts.water];
+            parts.woods = [true, false].flatMap(needle => {
+                const areas = layers.trees ? modelData.forests.filter(f => f.needle === needle) : [];
+                return subtractAreas(clipped(unionAreas(areas)), free).map(area => ({ area, needle }));
+            });
+            console.log('Surface divided in', Math.round(performance.now() - t0), 'ms');
+            surfaceCache = { data: modelData, key, parts };
+            return parts;
         }
 
         function buildMeshes() {
@@ -2580,9 +3530,8 @@
             const surfaceAt = c => baseTop + (terrainOn ? Math.max(0, getElevationAt(c.lat, c.lng)) * contentSf : 0);
 
             // Terrain resolution: features are refined down to the size of one terrain grid cell
-            const gs = 32;
+            const gs = terrainDetail;
             const maxEdge = terrainOn ? 2 * Math.min(layout.chw, layout.chd) / gs : 0; // mm
-            const lineSpacingM = maxEdge / contentSf;                                   // meters
 
             const meshes = {
                 base: new ManifoldMesh(),
@@ -2590,11 +3539,11 @@
                 roads: new ManifoldMesh(),
                 green: new ManifoldMesh(),
                 water: new ManifoldMesh(),
-                landuse: new ManifoldMesh()
+                landuse: new ManifoldMesh(),
+                trees: new ManifoldMesh()
             };
 
             // ===== BASE/TERRAIN =====
-            const landuseForCutout = terrainOn && landuseOn ? prepareAreas(modelData.landuseAreas) : [];
             const heights = [];
             for (let i = 0; i <= gs; i++) {
                 heights[i] = [];
@@ -2603,109 +3552,85 @@
                         lat: bounds.north - (bounds.north - bounds.south) * (i / gs),
                         lng: bounds.west + (bounds.east - bounds.west) * (j / gs)
                     };
-                    let y = surfaceAt(c);
-                    // Lower the terrain in landuse areas so the landuse inlay sits in a recess
-                    if (landuseForCutout.length && pointInPreparedAreas(c, landuseForCutout)) {
-                        y = Math.max(baseTop, y - LANDUSE_DEPTH);
-                    }
-                    heights[i][j] = y;
+                    heights[i][j] = surfaceAt(c);
                 }
             }
             addBase(meshes.base, layout, heights, baseTop, baseBottom);
 
+            // Everything on the terrain starts slightly below the lowest base height around it. Base and
+            // surface are triangulated differently, so equal heights would leave thin hollows in
+            // between, which the slicer reports as floating regions.
+            const sink = Math.min(0.1, baseThickness / 2);
+            const lowestBase = ({ west, east, south, north }) => {
+                const cell = (value, from, to) => Math.max(0, Math.min(gs - 1, Math.floor((value - from) / (to - from) * gs)));
+                let low = Infinity;
+                const i0 = cell(north, bounds.north, bounds.south) - 1, i1 = cell(south, bounds.north, bounds.south) + 2;
+                const j0 = cell(west, bounds.west, bounds.east) - 1, j1 = cell(east, bounds.west, bounds.east) + 2;
+                for (let i = Math.max(0, i0); i <= Math.min(gs, i1); i++) {
+                    for (let j = Math.max(0, j0); j <= Math.min(gs, j1); j++) low = Math.min(low, heights[i][j]);
+                }
+                return low - sink;
+            };
+            const bottomAt = c => lowestBase({ west: c.lng, east: c.lng, south: c.lat, north: c.lat });
+
+            const parts = getSurfaceParts(bounds, contentSf, minWallMm,
+                { buildings: buildingsOn, roads: roadsOn, water: waterOn, green: greenOn, landuse: landuseOn, trees: on('layerTrees') });
+
+            // ===== SURFACE =====
+            // One layer on the terrain, divided between all surface types. Flush: all tops are level
+            // with each other. Otherwise roads, green and water rise above ground and landuse.
+            const flush = on('flushMode');
+            const layerHeight = flush ? val('sliderHeightFlush') : GROUND_LAYER;
+            const raise = flush ? {} : {
+                roads: Math.max(heightRoads, MIN_HEIGHT),
+                green: Math.max(heightGreen, MIN_HEIGHT),
+                water: Math.max(heightWater, MIN_HEIGHT)
+            };
+            for (const name of ['roads', 'water', 'green', 'landuse', 'ground']) {
+                const mesh = name === 'ground' ? meshes.base : meshes[name];
+                const h = layerHeight + (raise[name] || 0);
+                for (const area of parts[name]) {
+                    mesh.nextShape();
+                    addAreaSlab(mesh, area, project, bottomAt, c => surfaceAt(c) + h, maxEdge);
+                }
+            }
+
             // ===== BUILDINGS =====
-            if (buildingsOn) {
-                for (const b of modelData.buildings) {
-                    for (const piece of clipArea(b, bounds)) {
-                        meshes.buildings.nextShape();
-                        // Flat roof above the highest terrain point of the footprint
-                        const ground = [piece.coords, ...piece.holes].flat().map(surfaceAt);
-                        const topY = Math.max(...ground) + Math.max(b.height * contentSf * heightBuildings, minWallMm);
-                        addAreaSlab(meshes.buildings, piece, project, surfaceAt, () => topY, maxEdge);
-                    }
-                }
+            for (const { area, building, shape } of parts.buildings) {
+                meshes.buildings.nextShape();
+                // Level eaves above the highest terrain point of the whole building
+                const ground = Math.max(...(building.outline || building.coords).map(surfaceAt));
+                const scale = contentSf * heightBuildings;
+                const topAt = c => ground + layerHeight + Math.max((shape.eaves + shape.rise(c)) * scale, MIN_HEIGHT);
+                const roofEdge = Math.max(shape.maxEdge * contentSf, 0.3);
+                addAreaSlab(meshes.buildings, area, project, bottomAt, topAt,
+                    maxEdge ? Math.min(maxEdge, roofEdge) : (isFinite(roofEdge) ? roofEdge : 0),
+                    shape.creases.map(distance => v => distance(v) * contentSf));
             }
 
-            // ===== ROADS =====
-            if (roadsOn) {
-                const h = Math.max(heightRoads, minWallMm);
-                for (const r of modelData.roads) {
-                    const halfW = Math.max(r.width * contentSf, minWallMm) / 2;
-                    for (const part of clipLine(r.coords, bounds)) {
-                        meshes.roads.nextShape();
-                        addRibbon(meshes.roads, densifyLine(part, lineSpacingM), project, halfW, surfaceAt, h);
-                    }
-                }
+            for (const { solid } of parts.solids) {
+                addSolid(meshes.buildings, solid, layout, surfaceAt, {
+                    layerHeight, bottom: lowestBase(solid.bbox || coordsBBox(solid.verts)), scale: contentSf * heightBuildings
+                });
             }
 
-            // Waterways with their printed width (at least min. wall) - cut out of green areas
-            const waterwayCuts = waterOn
-                ? modelData.waterways.map(w => lineToPolygon(w.coords, Math.max(w.width * contentSf, minWallMm) / contentSf)).filter(Boolean)
-                : [];
-
-            // ===== GREEN AREAS =====
-            if (greenOn) {
-                const h = Math.max(heightGreen, minWallMm);
-                const cuts = prepareClippers(waterwayCuts);
-                for (const g of modelData.greenAreas) {
-                    for (const piece of subtractAreas(clipArea(g, bounds), cuts)) {
-                        meshes.green.nextShape();
-                        addAreaSlab(meshes.green, piece, project, surfaceAt, c => surfaceAt(c) + h, maxEdge);
-                    }
-                }
-
-                // Linear greenways (hedges, tree rows, grass strips) - skip the parts in water
-                const water = waterOn ? prepareAreas([...modelData.waterAreas, ...waterwayCuts]) : [];
-                for (const g of modelData.greenways) {
-                    const halfW = Math.max(g.width * contentSf, minWallMm) / 2;
-                    for (const part of clipLine(g.coords, bounds)) {
-                        const pts = densifyLine(part, water.length ? Math.min(10, lineSpacingM || 10) : lineSpacingM);
-                        const wet = pts.map(c => water.length > 0 && pointInPreparedAreas(c, water));
-                        let run = [];
-                        const flush = () => {
-                            if (run.length >= 2) {
-                                meshes.green.nextShape();
-                                addRibbon(meshes.green, run, project, halfW, surfaceAt, h);
-                            }
-                            run = [];
-                        };
-                        for (let i = 0; i < pts.length; i++) {
-                            // A segment is dropped when both its ends are in water
-                            if (i > 0 && wet[i] && wet[i - 1]) flush();
-                            run.push(pts[i]);
-                        }
-                        flush();
-                    }
-                }
+            for (const { area, solid, zAt } of parts.walls) {
+                meshes.buildings.nextShape();
+                const base = Math.min(...solid.groundVerts.map(i => surfaceAt(solid.verts[i])));
+                addAreaSlab(meshes.buildings, area, project, bottomAt, c => Math.max(
+                    base + layerHeight + (zAt(c) - solid.ground) * contentSf * heightBuildings, surfaceAt(c) + layerHeight + MIN_HEIGHT), maxEdge);
             }
 
-            // ===== FLAT LANDUSE AREAS (Residential, Retail, Commercial, Industrial) =====
-            // Inlay: top at the terrain surface, bottom LANDUSE_DEPTH below (clamped to the base bottom)
-            if (landuseOn) {
-                for (const area of modelData.landuseAreas) {
-                    for (const piece of clipArea(area, bounds)) {
-                        meshes.landuse.nextShape();
-                        addAreaSlab(meshes.landuse, piece, project,
-                            c => Math.max(baseBottom, surfaceAt(c) - LANDUSE_DEPTH), surfaceAt, maxEdge);
-                    }
-                }
-            }
-
-            // ===== WATER =====
-            if (waterOn) {
-                const h = Math.max(heightWater, minWallMm);
-                for (const w of modelData.waterAreas) {
-                    for (const piece of clipArea(w, bounds)) {
-                        meshes.water.nextShape();
-                        addAreaSlab(meshes.water, piece, project, surfaceAt, c => surfaceAt(c) + h, maxEdge);
-                    }
-                }
-                for (const w of modelData.waterways) {
-                    const halfW = Math.max(w.width * contentSf, minWallMm) / 2;
-                    for (const part of clipLine(w.coords, bounds)) {
-                        meshes.water.nextShape();
-                        addRibbon(meshes.water, densifyLine(part, lineSpacingM), project, halfW, surfaceAt, h);
-                    }
+            // ===== TREES =====
+            if (on('layerTrees')) {
+                for (const t of placeTrees(layout, bounds, parts, val('sliderTreeSize'))) {
+                    meshes.trees.nextShape();
+                    // Start at the lowest terrain point below the crown, slightly sunk into the surface
+                    const rLat = t.radius / contentSf / METERS_PER_DEG, rLng = rLat / Math.cos(t.lat * Math.PI / 180);
+                    const around = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]
+                        .map(([a, b]) => surfaceAt({ lat: t.lat + a * rLat, lng: t.lng + b * rLng }));
+                    const bottom = Math.min(...around) + layerHeight - Math.min(0.1, layerHeight / 2);
+                    addTree(meshes.trees, t.x, t.z, t.radius, bottom, around[0] + layerHeight + t.height, t.needle);
                 }
             }
 
@@ -2924,19 +3849,7 @@ ${buildXml}  </build>
             // Share button
             document.getElementById('shareBtn').onclick = () => {
                 if (!selectedBounds) return;
-                const { west, east, south, north } = selectedBounds;
-                const center = [(south + north) / 2, (west + east) / 2];
-                const zoom = map.getZoom();
-                const url = new URL(window.location.href.split('?')[0]);
-                url.searchParams.set('lat', center[0].toFixed(6));
-                url.searchParams.set('lng', center[1].toFixed(6));
-                url.searchParams.set('z', zoom.toFixed(1));
-                url.searchParams.set('s', south.toFixed(6));
-                url.searchParams.set('w', west.toFixed(6));
-                url.searchParams.set('n', north.toFixed(6));
-                url.searchParams.set('e', east.toFixed(6));
-                if (rotationDeg) url.searchParams.set('r', String(rotationDeg));
-                const shareUrl = url.toString();
+                const shareUrl = buildShareUrl();
                 navigator.clipboard.writeText(shareUrl).then(() => {
                     const btn = document.getElementById('shareBtn');
                     const origSvg = btn.querySelector('svg').outerHTML;
@@ -2990,6 +3903,8 @@ ${buildXml}  </build>
                 ['sliderHeightRoads', 'valHeightRoads', 'mm'],
                 ['sliderHeightGreen', 'valHeightGreen', 'mm'],
                 ['sliderHeightWater', 'valHeightWater', 'mm'],
+                ['sliderTreeSize', 'valTreeSize', 'x'],
+                ['sliderHeightFlush', 'valHeightFlush', 'mm'],
                 ['sliderBase', 'valBase', 'mm'],
                 ['sliderModelSize', 'valModelSize', 'mm'],
                 ['sliderMinWall', 'valMinWall', 'mm'],
@@ -3018,32 +3933,46 @@ ${buildXml}  </build>
                     document.querySelectorAll('.frame-btn').forEach(b => b.classList.remove('active'));
                     btn.classList.add('active');
 
-                    const w = parseInt(btn.dataset.w);
-                    const h = parseInt(btn.dataset.h);
+                    const w = parseFloat(btn.dataset.w);
+                    const h = parseFloat(btn.dataset.h);
 
-                    if (w === 0) {
-                        // Free mode
-                        document.getElementById('freeSizeRow').style.display = 'block';
-                        document.getElementById('frameSizeDisplay').style.display = 'none';
-                    } else {
-                        // Fixed frame size
-                        document.getElementById('freeSizeRow').style.display = 'none';
-                        document.getElementById('frameSizeDisplay').style.display = 'block';
-                        document.getElementById('frameSizeText').textContent = `${w} × ${h} mm`;
-                    }
+                    const isFree = btn.id === 'frameFree';
+                    document.getElementById('customSize').style.display = isFree ? 'flex' : 'none';
+                    document.getElementById('freeSizeRow').style.display = isFree && !w && !h ? 'block' : 'none';
+                    document.getElementById('frameSizeDisplay').style.display = isFree ? 'none' : 'block';
+                    document.getElementById('frameSizeText').textContent = `${formatCm(w)} × ${formatCm(h)} cm`;
 
-                    // Clear existing selection when changing frame format (aspect ratio changes)
                     if (!wasActive && selectedBounds) {
-                        draw.deleteAll();
-                        onDrawDelete();
-                        const format = w === 0 ? 'Freies Format' : `Rahmen ${w}×${h}mm`;
-                        setStatus(`${format} gewählt. Bitte neu zeichnen.`, '');
+                        if (isFree) {
+                            // Any selection suits the free format
+                            fitSelectionToFrame();
+                        } else {
+                            // Clear existing selection when changing frame format (aspect ratio changes)
+                            draw.deleteAll();
+                            onDrawDelete();
+                            setStatus(`Rahmen ${formatCm(w)} × ${formatCm(h)} cm gewählt. Bitte neu zeichnen.`, '');
+                        }
                     }
+                    syncUrl();
                 };
             });
 
+            ['customW', 'customH'].forEach(id => {
+                document.getElementById(id).onchange = () => {
+                    readCustomSize();
+                    if (selectedBounds) fitSelectionToFrame();
+                    else syncUrl();
+                };
+            });
+
+            // Flush surface: one common layer thickness instead of separate heights
+            document.getElementById('flushMode').onchange = e => {
+                document.getElementById('advancedContent').classList.toggle('flush', e.target.checked);
+                if (selectedBounds) update3DPreview();
+            };
+
             // Layer toggles
-            ['layerBuildings', 'layerRoads', 'layerWater', 'layerGreen', 'layerLanduse', 'layerTerrain', 'flatMode'].forEach(id => {
+            ['layerBuildings', 'layerRoads', 'layerWater', 'layerGreen', 'layerTrees', 'layerLanduse', 'layerTerrain', 'flatMode'].forEach(id => {
                 document.getElementById(id).onchange = () => {
                     // Flat mode disables terrain
                     if (id === 'flatMode' && document.getElementById('flatMode').checked) {
@@ -3089,8 +4018,14 @@ ${buildXml}  </build>
             el.querySelector('span').textContent = msg;
         }
 
+        // Building parts of one building count once
+        function countBuildings() {
+            return modelData.buildings.filter(b => !b.uncounted).length + modelData.solids.length;
+        }
+
         function updateCounts() {
-            document.getElementById('countBuildings').textContent = modelData.buildings.length;
+            document.getElementById('countTrees').textContent = modelData.trees.length + (modelData.forests.length ? ' + Wald' : '');
+            document.getElementById('countBuildings').textContent = countBuildings();
             document.getElementById('countRoads').textContent = modelData.roads.length;
             document.getElementById('countWater').textContent = modelData.waterAreas.length + modelData.waterways.length;
             document.getElementById('countGreen').textContent = modelData.greenAreas.length + modelData.greenways.length;
