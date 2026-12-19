@@ -2067,6 +2067,114 @@
             return data;
         }
 
+        // ========== OSM CACHE ==========
+        // Raw Overpass responses, kept in the browser's Cache Storage and keyed by bounding box
+        const OSM_CACHE = 'osm-data-v1';
+        const OSM_CACHE_MAX_AGE = 30 * 24 * 3600 * 1000; // older entries are only used if all servers fail
+        const OSM_CACHE_MAX_ENTRIES = 30;
+
+        async function readOsmCacheEntries(cache) {
+            return (await cache.keys()).map(request => {
+                const params = new URL(request.url).searchParams;
+                const [south, west, north, east] = params.get('bbox').split(',').map(Number);
+                return { request, time: Number(params.get('t')), bounds: { south, west, north, east } };
+            }).sort((a, b) => b.time - a.time);
+        }
+
+        // Newest cached response covering the bounds, or null
+        async function findCachedOsm(bounds) {
+            try {
+                const cache = await caches.open(OSM_CACHE);
+                const entry = (await readOsmCacheEntries(cache)).find(e => boundsContain(e.bounds, bounds));
+                if (!entry) return null;
+                const data = await (await cache.match(entry.request)).json();
+                return { data, bounds: entry.bounds, fresh: Date.now() - entry.time < OSM_CACHE_MAX_AGE };
+            } catch (err) {
+                console.warn('OSM cache not readable:', err.message); // e.g. opened via file://
+                return null;
+            }
+        }
+
+        async function storeCachedOsm(bounds, data) {
+            try {
+                const cache = await caches.open(OSM_CACHE);
+                for (const entry of await readOsmCacheEntries(cache)) {
+                    if (boundsContain(bounds, entry.bounds)) await cache.delete(entry.request);
+                }
+                const bbox = [bounds.south, bounds.west, bounds.north, bounds.east].join(',');
+                await cache.put(`${location.origin}/osm-cache?bbox=${bbox}&t=${Date.now()}`, new Response(JSON.stringify(data)));
+                for (const entry of (await readOsmCacheEntries(cache)).slice(OSM_CACHE_MAX_ENTRIES)) {
+                    await cache.delete(entry.request);
+                }
+            } catch (err) {
+                console.warn('OSM cache not writable:', err.message);
+            }
+        }
+
+        // ========== OVERPASS ==========
+        // Area served by the Europe-only server. Deliberately rough: an empty answer from it is not trusted.
+        const EUROPE = { west: -11, east: 30, south: 36, north: 71 };
+
+        async function queryOverpass(server, query, signal) {
+            const response = await fetch(server.url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: 'data=' + encodeURIComponent(query),
+                signal
+            });
+            if (!response.ok) throw new Error('HTTP ' + response.status);
+            const json = await response.json(); // overloaded servers may send an HTML error page with status 200
+            // Overpass reports timeouts/out-of-memory as a remark with partial data
+            if (json.remark && /error/i.test(json.remark)) throw new Error(json.remark);
+            if (server.regional && json.elements.length === 0) throw new Error('no data in this region');
+            return json;
+        }
+
+        // Ask the servers in order. The next one starts when one fails or is silent for 8 s; first valid answer wins.
+        function fetchOverpass(servers, query) {
+            return new Promise((resolve, reject) => {
+                const controllers = [];
+                let next = 0, running = 0, done = false, hedgeTimer = null;
+
+                const startNext = () => {
+                    clearTimeout(hedgeTimer);
+                    if (done) return;
+                    if (next >= servers.length) {
+                        if (running === 0) {
+                            done = true;
+                            reject(new Error('all Overpass servers failed'));
+                        }
+                        return;
+                    }
+                    const server = servers[next++];
+                    const host = new URL(server.url).hostname;
+                    setStatus(`Lade OSM-Daten (${host})...`, 'loading');
+                    showLoading('Lade Kartendaten...', `Server ${next}/${servers.length}: ${host}`);
+
+                    const controller = new AbortController();
+                    controllers.push(controller);
+                    const timeoutId = setTimeout(() => controller.abort(), 35000);
+                    running++;
+                    hedgeTimer = setTimeout(startNext, 8000);
+
+                    queryOverpass(server, query, controller.signal).then(json => {
+                        if (done) return;
+                        done = true;
+                        clearTimeout(hedgeTimer);
+                        console.log('Success with endpoint:', server.url);
+                        resolve(json);
+                        controllers.forEach(c => c !== controller && c.abort());
+                    }, err => {
+                        running--;
+                        if (done) return;
+                        console.warn('Endpoint failed:', server.url, err.message);
+                        startNext();
+                    }).finally(() => clearTimeout(timeoutId));
+                };
+                startNext();
+            });
+        }
+
         async function loadOsmData() {
             // Check area size - Overpass has limits
             const areaKm2 = calculateArea();
@@ -2075,7 +2183,21 @@
                 throw new Error(`Bereich zu groß (${areaKm2.toFixed(1)} km²). Bitte wähle einen kleineren Bereich (max. 5 km²).`);
             }
 
-            const { west, east, south, north } = getDataBounds();
+            const needed = getDataBounds();
+            const cached = await findCachedOsm(needed);
+            if (cached && cached.fresh) {
+                console.log('Using cached OSM data');
+                useOsmData(cached.data, cached.bounds);
+                return;
+            }
+
+            // Small margin (~20 m), so rounding in shared links and tiny moves still hit the cache
+            const pad = 0.0002;
+            const bounds = {
+                west: needed.west - pad, east: needed.east + pad,
+                south: needed.south - pad, north: needed.north + pad
+            };
+            const { west, east, south, north } = bounds;
 
             // Single query for ALL data - ensures perfect alignment
             // Same approach as maps3d.io - all features share the same nodes
@@ -2099,57 +2221,29 @@
                 'way["natural"="tree_row"](' + bbox + ');' +
                 ');out geom;';
 
-            // Try multiple Overpass endpoints
-            const endpoints = [
-                'https://overpass-api.de/api/interpreter',
-                'https://overpass.kumi.systems/api/interpreter',
-                'https://z.overpass-api.de/api/interpreter',
-                'https://maps.mail.ru/osm/tools/overpass/api/interpreter'
-            ];
+            const servers = [
+                { url: 'https://ovp.dresel.systems/api/interpreter', regional: true },
+                { url: 'https://overpass-api.de/api/interpreter' },
+                { url: 'https://overpass.private.coffee/api/interpreter' },
+                { url: 'https://maps.vk.com/osm/tools/overpass/api/interpreter' }
+            ].filter(server => !server.regional || boundsContain(EUROPE, bounds));
 
-            let data = null;
-
-            for (let ei = 0; ei < endpoints.length; ei++) {
-                const endpoint = endpoints[ei];
-                try {
-                    console.log('Trying endpoint:', endpoint);
-                    const host = new URL(endpoint).hostname;
-                    setStatus(`Lade OSM-Daten (${host})...`, 'loading');
-                    showLoading('Lade Kartendaten...', `Server ${ei + 1}/${endpoints.length}: ${host}`);
-                    const controller = new AbortController();
-                    const timeoutId = setTimeout(function() { controller.abort(); }, 35000);
-
-                    const response = await fetch(endpoint, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                        body: 'data=' + encodeURIComponent(query),
-                        signal: controller.signal
-                    });
-
-                    if (response.ok) {
-                        const json = await response.json();
-                        clearTimeout(timeoutId);
-                        // Overpass reports timeouts/out-of-memory as a remark with partial data
-                        if (json.remark && /error/i.test(json.remark)) {
-                            console.warn('Endpoint returned incomplete data:', endpoint, json.remark);
-                            continue;
-                        }
-                        data = json;
-                        console.log('Success with endpoint:', endpoint);
-                        break;
-                    } else {
-                        clearTimeout(timeoutId);
-                        console.warn('Endpoint failed:', endpoint, 'HTTP', response.status);
-                    }
-                } catch (err) {
-                    console.warn('Endpoint error:', endpoint, err.message);
+            let data;
+            try {
+                data = await fetchOverpass(servers, query);
+            } catch (err) {
+                if (cached) {
+                    console.warn('All servers failed, using older cached OSM data');
+                    useOsmData(cached.data, cached.bounds);
+                    return;
                 }
+                throw new Error('Alle Kartenserver sind gerade überlastet oder gestört. Bitte versuche es in ein paar Minuten noch einmal.');
             }
+            await storeCachedOsm(bounds, data);
+            useOsmData(data, bounds);
+        }
 
-            if (!data) {
-                throw new Error('OSM-Daten konnten nicht geladen werden. Bitte versuche einen kleineren Bereich oder warte kurz.');
-            }
-
+        function useOsmData(data, bounds) {
             console.log('OSM data received:', data.elements.length, 'elements');
 
             rawData = parseOsm(data.elements);
@@ -2167,7 +2261,7 @@
             // Process boolean operations to remove overlapping areas
             processLayerIntersections(rawData);
 
-            loadedBounds = { west, east, south, north };
+            loadedBounds = bounds;
         }
 
         // Wait for terrain tiles to be fully loaded
