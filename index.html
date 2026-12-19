@@ -906,6 +906,11 @@
                         <div class="layer-check">✓</div>
                     </label>
                 </div>
+                <div class="section" style="font-size:11px;color:#666;line-height:1.5;">
+                    <div>Gebäude: <span id="sourceBuildings">© OpenStreetMap-Mitwirkende</span></div>
+                    <div>Gelände: <span id="sourceTerrain">© Mapbox</span></div>
+                    <div>Straßen, Flächen, Bäume: © OpenStreetMap-Mitwirkende</div>
+                </div>
                 <div class="token-change">
                     <a href="#" id="changeToken">Mapbox Token ändern</a>
                 </div>
@@ -1025,22 +1030,51 @@
             return paths;
         }
 
+        function treeToAreas(tree) {
+            const toCoords = path => openRing(path.map(pt => ({ lng: pt.X / CLIP_SCALE, lat: pt.Y / CLIP_SCALE })));
+            return ClipperLib.JS.PolyTreeToExPolygons(tree)
+                .map(poly => ({ coords: toCoords(poly.outer), holes: poly.holes.map(toCoords).filter(h => h.length >= 3) }))
+                .filter(area => area.coords.length >= 3);
+        }
+
         function clipAreas(op, subjects, clippers = []) {
             if (!subjects.length) return [];
-            const { Clipper, ClipType, PolyType, PolyFillType, PolyTree, JS } = ClipperLib;
+            const { Clipper, ClipType, PolyType, PolyFillType, PolyTree } = ClipperLib;
             const clipper = new Clipper();
             clipper.AddPaths(areasToPaths(subjects), PolyType.ptSubject, true);
             clipper.AddPaths(areasToPaths(clippers), PolyType.ptClip, true);
             const tree = new PolyTree();
             clipper.Execute(ClipType[op], tree, PolyFillType.pftNonZero, PolyFillType.pftNonZero);
-            const toCoords = path => openRing(path.map(pt => ({ lng: pt.X / CLIP_SCALE, lat: pt.Y / CLIP_SCALE })));
-            return JS.PolyTreeToExPolygons(tree)
-                .map(poly => ({ coords: toCoords(poly.outer), holes: poly.holes.map(toCoords).filter(h => h.length >= 3) }))
-                .filter(area => area.coords.length >= 3);
+            return treeToAreas(tree);
         }
 
         const unionAreas = areas => clipAreas('ctUnion', areas);
         const subtractAreas = (areas, clippers) => clipAreas('ctDifference', areas, clippers);
+
+        // Earcut can overlap triangles where an outline touches itself. Such areas are shrunk by a
+        // few centimeters (real size, < 0.01 mm in print), which separates the touching points.
+        function printableAreas(area) {
+            const exact = a => {
+                const o = a.coords[0], flat = [], holes = [];
+                [a.coords, ...a.holes].forEach((ring, i) => {
+                    if (i) holes.push(flat.length / 2);
+                    for (const c of ring) flat.push((c.lng - o.lng) * 1e6, (c.lat - o.lat) * 1e6);
+                });
+                return earcut.deviation(flat, holes, 2, earcut(flat, holes.length ? holes : null)) < 1e-6;
+            };
+            if (exact(area)) return [area];
+            const { ClipperOffset, JoinType, EndType, PolyTree } = ClipperLib;
+            let result = [area];
+            for (const inset of [1, 2, 4]) {
+                const offset = new ClipperOffset();
+                offset.AddPaths(areasToPaths([area]), JoinType.jtMiter, EndType.etClosedPolygon);
+                const tree = new PolyTree();
+                offset.Execute(tree, -inset);
+                result = treeToAreas(tree);
+                if (result.every(exact)) break;
+            }
+            return result;
+        }
 
         // Selection rectangle as an area
         function boundsToArea({ west, east, south, north }) {
@@ -1162,11 +1196,12 @@
 
         // ========== STATE ==========
         let map, draw;
+        let terrainDetail = 32;      // terrain cells per side of the model (finer with official terrain)
         let satelliteOn = false;     // basemap: satellite instead of dark
         let urlSyncReady = false;    // address bar may be updated (initial state restored)
         let selectedBounds = null;   // drawn selection rectangle (unrotated)
         let rotationDeg = 0;         // clockwise rotation of the model area around the selection center
-        const emptyData = () => ({ buildings: [], roads: [], waterAreas: [], waterways: [], greenAreas: [], greenways: [], landuseAreas: [], trees: [], forests: [] });
+        const emptyData = () => ({ buildings: [], roads: [], waterAreas: [], waterways: [], greenAreas: [], greenways: [], landuseAreas: [], trees: [], forests: [], solids: [] });
         let rawData = emptyData();   // OSM data in map coordinates
         let modelData = emptyData(); // rawData transformed into the model frame (see toModelCoord)
         let elevationGrid = [];
@@ -1242,7 +1277,8 @@
                 greenways: src.greenways.map(line),
                 landuseAreas: src.landuseAreas.map(area),
                 trees: src.trees.map(t => ({ ...t, ...toModelCoord(t, f) })),
-                forests: src.forests.map(area)
+                forests: src.forests.map(area),
+                solids: src.solids.map(b => ({ ...b, verts: b.verts.map(v => ({ ...toModelCoord(v, f), z: v.z })) }))
             };
         }
 
@@ -1740,6 +1776,7 @@
 
             try {
                 await loadOsmData();
+                await loadOfficialBuildings();
                 modelData = transformData(rawData);
 
                 showLoading('Lade Höhendaten...', 'Warte auf Terrain-Kacheln');
@@ -2229,8 +2266,177 @@
 
         async function refreshElevation() {
             ensureDataVisible();
+            if (await loadOfficialElevation()) return;
             await waitForTerrainReady();
             await loadElevation();
+        }
+
+        // ========== OFFICIAL DATA ==========
+        // Best source first: official open data through server.py (see PROVIDERS there), then
+        // OpenStreetMap for buildings and Mapbox for terrain. Without server.py only the latter are used.
+        async function fetchOfficial(path, bounds, params = {}) {
+            if (!location.protocol.startsWith('http')) return null;
+            try {
+                const response = await fetch(`api/${path}?${new URLSearchParams({ ...bounds, ...params })}`);
+                if (!response.ok || !(response.headers.get('Content-Type') || '').includes('json')) return null;
+                const result = await response.json();
+                return result.data ? result : null;
+            } catch (err) {
+                console.warn('Official data not available:', path, err.message);
+                return null;
+            }
+        }
+
+        async function loadOfficialBuildings() {
+            if (rawData.officialChecked) return;
+            showLoading('Lade Gebäudemodelle...', 'Amtliche 3D-Daten, beim ersten Mal bis zu zwei Minuten');
+            setStatus('Lade amtliche Gebäudemodelle...', 'loading');
+            const target = rawData;
+            const result = await fetchOfficial('buildings', loadedBounds);
+            target.officialChecked = true;
+            document.getElementById('sourceBuildings').textContent =
+                result ? `${result.attribution}, ergänzt durch © OpenStreetMap-Mitwirkende` : '© OpenStreetMap-Mitwirkende';
+            if (!result) return;
+            target.solids = result.data.map(prepareSolid).filter(Boolean);
+
+            // OpenStreetMap only adds buildings that the official data does not have
+            const known = target.solids.map(b => ({ bbox: b.bbox, areas: b.footprint }));
+            target.buildings = target.buildings.flatMap(b => {
+                const bbox = coordsBBox(b.coords);
+                const overlapping = known.filter(k => bboxOverlap(k.bbox, bbox)).flatMap(k => k.areas);
+                if (!overlapping.length) return [b];
+                const size = areas => areas.reduce((sum, a) => sum + ringSize(a.coords) - a.holes.reduce((h, r) => h + ringSize(r), 0), 0);
+                const rest = subtractAreas([b], overlapping);
+                return size(rest) > 0.7 * size([b]) ? rest.map((area, i) => ({ ...b, ...area, uncounted: b.uncounted || i > 0 })) : [];
+            });
+            console.log('Official buildings:', target.solids.length, '+ OSM:', target.buildings.length);
+        }
+
+        async function loadOfficialElevation() {
+            const bounds = getDataBounds();
+            showLoading('Lade Höhendaten...', 'Amtliches Geländemodell');
+            const result = await fetchOfficial('terrain', bounds, { n: 160 });
+            // Two height sources in one model would leave a step, so it has to cover (nearly) everything
+            const cells = result ? result.data.flat() : [];
+            const complete = cells.length > 0 && cells.filter(v => v === null).length < 0.01 * cells.length;
+            terrainDetail = complete ? 64 : 32;
+            document.getElementById('sourceTerrain').textContent = complete ? result.attribution : '© Mapbox';
+            if (!complete) return false;
+            elevationGrid = result.data;
+            if (cells.includes(null)) fillMissingElevations(elevationGrid);
+            elevationBounds = bounds;
+            updateElevationRange();
+            return true;
+        }
+
+        // Official building -> closed triangle mesh { ground, verts, tris: [[a, b, c, isGround]], footprint, roofs, bbox }.
+        // `closed` is false when the source has gaps; such a building is drawn from its roof areas instead.
+        function prepareSolid(b) {
+            const verts = b.verts.map(([lat, lng, z]) => ({ lat, lng, z }));
+            const origin = verts[0], cosLat = Math.cos(origin.lat * Math.PI / 180);
+            const pts = verts.map(v => [(v.lng - origin.lng) * METERS_PER_DEG * cosLat, (v.lat - origin.lat) * METERS_PER_DEG, v.z - b.ground]);
+
+            let tris = [];
+            for (const [kind, ...rings] of b.polys) {
+                // Newell normal of the outer ring; project onto the plane where the polygon is largest
+                const normal = [0, 0, 0];
+                rings[0].forEach((i, k) => {
+                    const p = pts[i], q = pts[rings[0][(k + 1) % rings[0].length]];
+                    for (let a = 0; a < 3; a++) normal[a] += (p[(a + 1) % 3] - q[(a + 1) % 3]) * (p[(a + 2) % 3] + q[(a + 2) % 3]);
+                });
+                const drop = normal.map(Math.abs).indexOf(Math.max(...normal.map(Math.abs)));
+                const [u, v] = [(drop + 1) % 3, (drop + 2) % 3];
+                const ids = rings.flat(), flat = ids.flatMap(i => [pts[i][u], pts[i][v]]);
+                const holes = [];
+                rings.slice(0, -1).reduce((n, r) => { holes.push(n + r.length); return n + r.length; }, 0);
+                const idx = earcut(flat, holes.length ? holes : null);
+                for (let i = 0; i < idx.length; i += 3) {
+                    const [a, c, d] = [ids[idx[i]], ids[idx[i + 1]], ids[idx[i + 2]]];
+                    if (a === c || c === d || a === d) continue;
+                    const area2 = (pts[c][u] - pts[a][u]) * (pts[d][v] - pts[a][v]) - (pts[c][v] - pts[a][v]) * (pts[d][u] - pts[a][u]);
+                    // Keep the direction of the source polygon
+                    tris.push(area2 * normal[drop] >= 0 ? [a, c, d, kind === 'g'] : [a, d, c, kind === 'g']);
+                }
+            }
+
+            // Points in the middle of a straight edge are skipped by earcut: put them back, so that
+            // neighbouring faces share all their edges
+            const open = () => {
+                const edges = new Map();
+                tris.forEach((t, n) => {
+                    for (let k = 0; k < 3; k++) {
+                        const key = `${t[k]}>${t[(k + 1) % 3]}`;
+                        edges.set(key, [...(edges.get(key) || []), n]);
+                    }
+                });
+                const out = [];
+                for (const [key, list] of edges) {
+                    const [a, c] = key.split('>').map(Number);
+                    if ((edges.get(`${c}>${a}`) || []).length !== list.length) out.push([a, c, list[0]]);
+                }
+                return out;
+            };
+            let gaps = open();
+            for (let round = 0; gaps.length && round < 60; round++) {
+                const ends = new Set(gaps.flatMap(([a, c]) => [a, c]));
+                const done = new Set();
+                let changed = false;
+                for (const [a, c, n] of gaps) {
+                    if (done.has(n)) continue;
+                    const p = pts[a], q = pts[c], d = q.map((x, k) => x - p[k]), len2 = d[0] ** 2 + d[1] ** 2 + d[2] ** 2;
+                    let best = null;
+                    for (const i of ends) {
+                        if (i === a || i === c || tris[n].slice(0, 3).includes(i)) continue;
+                        const w = pts[i].map((x, k) => x - p[k]);
+                        const t = (w[0] * d[0] + w[1] * d[1] + w[2] * d[2]) / len2;
+                        if (t <= 0 || t >= 1 || Math.hypot(...w.map((x, k) => x - t * d[k])) > 0.02) continue;
+                        if (!best || t < best.t) best = { i, t };
+                    }
+                    if (!best) continue;
+                    const k = [0, 1, 2].find(k => tris[n][k] === a && tris[n][(k + 1) % 3] === c);
+                    const third = tris[n][(k + 2) % 3], isGround = tris[n][3];
+                    tris[n] = [a, best.i, third, isGround];
+                    tris.push([best.i, c, third, isGround]);
+                    done.add(n);
+                    changed = true;
+                }
+                if (!changed) break;
+                gaps = open();
+            }
+
+            // Where a building touches itself along an edge, four faces share it. Give each pair of faces
+            // its own midpoint, so that every edge belongs to exactly two faces.
+            for (let round = 0; !gaps.length && round < 100; round++) {
+                const edges = new Map();
+                tris.forEach((t, n) => {
+                    for (let k = 0; k < 3; k++) {
+                        const key = `${t[k]}>${t[(k + 1) % 3]}`;
+                        edges.set(key, [...(edges.get(key) || []), n]);
+                    }
+                });
+                const shared = [...edges].find(([, list]) => list.length > 1);
+                if (!shared) break;
+                const [a, c] = shared[0].split('>').map(Number);
+                const back = edges.get(`${c}>${a}`);
+                shared[1].forEach((n, pair) => {
+                    const mix = k => (verts[a][k] + verts[c][k]) / 2;
+                    const m = verts.push({ lat: mix('lat'), lng: mix('lng'), z: mix('z') }) - 1;
+                    for (const [tri, from, to] of [[n, a, c], [back[pair], c, a]]) {
+                        const t = tris[tri], third = t[([0, 1, 2].find(k => t[k] === from && t[(k + 1) % 3] === to) + 2) % 3];
+                        tris[tri] = [from, m, third, t[3]];
+                        tris.push([m, to, third, t[3]]);
+                    }
+                });
+            }
+
+            const toArea = ([, ...rings]) => ({ coords: rings[0].map(i => verts[i]), holes: rings.slice(1).map(r => r.map(i => verts[i])) });
+            const footprint = unionAreas(b.polys.filter(poly => poly[0] === 'g').map(toArea));
+            if (!footprint.length) return null;
+            return {
+                ground: b.ground, verts, tris, closed: gaps.length === 0, footprint, bbox: coordsBBox(verts),
+                groundVerts: [...new Set(tris.filter(t => t[3]).flatMap(t => t.slice(0, 3)))],
+                roofs: b.polys.filter(poly => poly[0] === 'r').map(poly => poly.slice(1))
+            };
         }
 
         async function loadElevation() {
@@ -2264,7 +2470,13 @@
                 fillMissingElevations(elevationGrid);
             }
             elevationBounds = bounds;
+            updateElevationRange();
 
+            console.log('[Elevation] Done in', Math.round(performance.now() - t0), 'ms, range:',
+                minElev.toFixed(1), '–', maxElev.toFixed(1), 'm');
+        }
+
+        function updateElevationRange() {
             // Min/max over the model area only (the grid may cover more when rotated)
             minElev = 0;
             let lo = Infinity, hi = -Infinity;
@@ -2278,9 +2490,6 @@
             }
             minElev = lo;
             maxElev = hi;
-
-            console.log('[Elevation] Done in', Math.round(performance.now() - t0), 'ms, range:',
-                minElev.toFixed(1), '–', maxElev.toFixed(1), 'm');
         }
 
         // Replace null grid values with the average of their valid neighbours (repeated until full)
@@ -2825,6 +3034,153 @@
             return { eaves, total: eaves + roofHeight, rise: c => roofHeight * share(c), creases, maxEdge };
         }
 
+        // Official building: walls and roof as surveyed, the bottom follows the terrain
+        function addSolid(mesh, solid, { project, chw, chd }, surfaceAt, { layerHeight, minWallMm, sink, scale }) {
+            const surface = solid.verts.map(surfaceAt);
+            const isGround = new Set(solid.groundVerts);
+            const base = Math.min(...solid.groundVerts.map(i => surface[i]));
+            const roofY = (z, surf) => Math.max(base + layerHeight + (z - solid.ground) * scale, surf + layerHeight + minWallMm);
+
+            // For gaps in the source: one closed block per roof area
+            const addBlocks = () => {
+                for (const rings of solid.roofs) {
+                    const zAt = planeOf(rings[0].map(i => solid.verts[i]));
+                    const area = { coords: rings[0].map(i => solid.verts[i]), holes: rings.slice(1).map(r => r.map(i => solid.verts[i])) };
+                    for (const piece of clipArea(area, selectedBounds)) {
+                        mesh.nextShape();
+                        addAreaSlab(mesh, piece, project, p => surfaceAt(p) - sink, p => roofY(zAt(p), surfaceAt(p)));
+                    }
+                }
+            };
+            if (!solid.closed) return addBlocks();
+
+            const points = solid.verts.map((v, i) => {
+                const p = project(v);
+                return [p.x, isGround.has(i) ? surface[i] - sink : roofY(v.z, surface[i]), p.z];
+            });
+            let polys = { points, tris: solid.tris.map(t => t.slice(0, 3)) };
+            if (points.some(p => Math.abs(p[0]) > chw || Math.abs(p[2]) > chd)) {
+                for (const [axis, sign, limit] of [[0, 1, chw], [0, -1, chw], [2, 1, chd], [2, -1, chd]]) {
+                    polys = clipClosedMesh(polys, axis, sign, limit);
+                }
+            }
+            if (!polys.tris.length) return;
+            if (polys.points !== points && !isClosed(polys.tris)) return addBlocks();
+            mesh.nextShape();
+            const ids = new Map();
+            const id = i => {
+                if (!ids.has(i)) ids.set(i, mesh.addVertex(...polys.points[i]));
+                return ids.get(i);
+            };
+            for (const [a, b, c] of polys.tris) mesh.addTriangleIndices(id(a), id(b), id(c));
+        }
+
+        // Every edge is used exactly once in each direction
+        function isClosed(tris) {
+            const edges = new Set(tris.flatMap(([a, b, c]) => [`${a}>${b}`, `${b}>${c}`, `${c}>${a}`]));
+            return edges.size === tris.length * 3 && [...edges].every(key => edges.has(key.split('>').reverse().join('>')));
+        }
+
+        // Height function of the plane through a ring
+        function planeOf(ring) {
+            const o = ring[0];
+            let best = null;
+            for (let i = 1; i < ring.length - 1; i++) {
+                const p = ring[i], q = ring[i + 1];
+                const det = (p.lng - o.lng) * (q.lat - o.lat) - (q.lng - o.lng) * (p.lat - o.lat);
+                if (!best || Math.abs(det) > Math.abs(best.det)) best = { p, q, det };
+            }
+            if (!best || !best.det) return () => o.z;
+            const { p, q, det } = best;
+            const a = ((p.z - o.z) * (q.lat - o.lat) - (q.z - o.z) * (p.lat - o.lat)) / det;
+            const b = ((p.lng - o.lng) * (q.z - o.z) - (q.lng - o.lng) * (p.z - o.z)) / det;
+            return c => o.z + a * (c.lng - o.lng) + b * (c.lat - o.lat);
+        }
+
+        // Cut a closed mesh at the plane sign * coordinate = limit and close the cut again
+        function clipClosedMesh({ points, tris }, axis, sign, limit) {
+            const dist = points.map(p => limit - sign * p[axis]).map(d => Math.abs(d) < 1e-5 ? 0 : d);
+            if (dist.every(d => d >= 0)) return { points, tris };
+            points = [...points];
+            const cuts = new Map(), out = [], next = new Map();
+            const cut = (i, j) => {
+                const key = i < j ? `${i}-${j}` : `${j}-${i}`;
+                if (!cuts.has(key)) {
+                    const [a, b] = i < j ? [i, j] : [j, i], t = dist[a] / (dist[a] - dist[b]);
+                    const p = points[a].map((x, k) => x + t * (points[b][k] - x));
+                    p[axis] = sign * limit;
+                    points.push(p);
+                    cuts.set(key, points.length - 1);
+                }
+                return cuts.get(key);
+            };
+            for (const tri of tris) {
+                const poly = [];
+                for (let k = 0; k < 3; k++) {
+                    const i = tri[k], j = tri[(k + 1) % 3];
+                    if (dist[i] >= 0) poly.push(i);
+                    if (dist[i] * dist[j] < 0) poly.push(cut(i, j));
+                }
+                if (poly.length < 3 || tri.every(i => dist[i] <= 0)) continue;
+                for (let k = 1; k < poly.length - 1; k++) out.push([poly[0], poly[k], poly[k + 1]]);
+            }
+            // Edges without a partner lie in the cut plane; chained together they outline the cap
+            const edges = new Map();
+            for (const [a, b, c] of out) for (const [p, q] of [[a, b], [b, c], [c, a]]) edges.set(`${p}>${q}`, (edges.get(`${p}>${q}`) || 0) + 1);
+            for (const [key, count] of edges) {
+                const [p, q] = key.split('>').map(Number);
+                for (let n = (edges.get(`${q}>${p}`) || 0); n < count; n++) next.set(q, [...(next.get(q) || []), p]);
+            }
+            const [u, v] = axis === 0 ? [2, 1] : [0, 1];
+            const size = loop => loop.reduce((sum, i, k) => {
+                const p = points[i], q = points[loop[(k + 1) % loop.length]];
+                return sum + p[u] * q[v] - q[u] * p[v];
+            }, 0);
+            for (const start of next.keys()) {
+                while (next.get(start)?.length) {
+                    const loop = [];
+                    let i = start;
+                    do {
+                        loop.push(i);
+                        i = next.get(i)?.pop();
+                    } while (i !== undefined && i !== start);
+                    if (i === undefined || loop.length < 3) continue;
+                    // Fan-free triangulation that keeps every point of the outline
+                    const idx = earcut(loop.flatMap(k => [points[k][u], points[k][v]]));
+                    const cap = [];
+                    for (let k = 0; k < idx.length; k += 3) cap.push([loop[idx[k]], loop[idx[k + 1]], loop[idx[k + 2]]]);
+                    const turn = cap.length && Math.sign(size(cap[0])) !== Math.sign(size(loop));
+                    out.push(...restoreOutline(cap.map(t => turn ? [t[0], t[2], t[1]] : t), loop));
+                }
+            }
+            return { points, tris: out };
+        }
+
+        // Earcut leaves out points on straight edges: split the triangles there, so that the
+        // triangulation has exactly the edges of the loop as its outline
+        function restoreOutline(tris, loop) {
+            const at = new Map(loop.map((i, k) => [i, k]));
+            const result = [];
+            const stack = [...tris];
+            const inner = new Set(tris.flatMap(([a, b, c]) => [`${a}>${b}`, `${b}>${c}`, `${c}>${a}`]));
+            while (stack.length) {
+                const t = stack.pop();
+                let split = false;
+                for (let k = 0; k < 3 && !split; k++) {
+                    const a = t[k], b = t[(k + 1) % 3], c = t[(k + 2) % 3];
+                    const step = (at.get(b) - at.get(a) + loop.length) % loop.length;
+                    if (step === 1 || inner.has(`${b}>${a}`)) continue;
+                    const mid = loop[(at.get(a) + 1) % loop.length];
+                    if (mid === c) continue;
+                    inner.add(`${mid}>${c}`).add(`${c}>${mid}`);
+                    stack.push([a, mid, c], [mid, b, c]);
+                    split = true;
+                }
+                if (!split) result.push(t);
+            }
+            return result;
+        }
+
         // Small round solid: cone for needle trees, rounded crown otherwise. Profile: [radius, height] shares.
         const TREE_PROFILES = {
             needle: [[1, 0]],
@@ -2858,7 +3214,8 @@
         function placeTrees(layout, bounds, parts, size) {
             const { project, contentSf, chw, chd } = layout;
             const placed = [], grid = new Map(), CELL = 4;
-            const buildings = parts.buildings.map(b => {
+            const solidAreas = parts.solids.flatMap(o => o.areas.map(area => ({ area, bbox: coordsBBox(area.coords) })));
+            const buildings = [...parts.buildings, ...solidAreas].map(b => {
                 const { west, east, south, north } = b.bbox;
                 const a = project({ lat: north, lng: west }), c = project({ lat: south, lng: east });
                 return { x0: a.x, x1: c.x, z0: a.z, z1: c.z, rings: [b.area.coords, ...b.area.holes].map(r => r.map(project)) };
@@ -2955,23 +3312,31 @@
                 ground: [boundsToArea(bounds)]
             };
 
-            const parts = { buildings: [] };
-            let taken = [];
+            // Official buildings inside the model area; they come first, OSM only fills the gaps
+            const solids = layers.buildings ? modelData.solids.map(solid => {
+                const verts = solid.verts;
+                const footprint = solid.groundVerts.length ? unionAreas(solid.tris.filter(t => t[3])
+                    .map(t => ({ coords: [verts[t[0]], verts[t[1]], verts[t[2]]], holes: [] }))) : [];
+                return { solid, bbox: coordsBBox(verts), areas: clipped(footprint) };
+            }).filter(o => o.areas.length) : [];
+            const parts = { buildings: [], solids };
+            const official = solids.flatMap(o => o.areas);
+            let taken = unionAreas(official);
             if (layers.buildings) {
                 // Where buildings overlap, the taller one wins
                 const shapes = new Map(modelData.buildings.map(b => [b, buildingShape(b)]));
                 for (const b of [...modelData.buildings].sort((a, b) => shapes.get(b).total - shapes.get(a).total)) {
                     const bbox = coordsBBox(b.coords);
                     const taller = parts.buildings.filter(o => bboxOverlap(o.bbox, bbox)).map(o => o.area);
-                    for (const area of subtractAreas(clipArea(b, bounds), taller)) {
+                    for (const area of subtractAreas(clipArea(b, bounds), taller).flatMap(printableAreas)) {
                         parts.buildings.push({ area, bbox: coordsBBox(area.coords), building: b, shape: shapes.get(b) });
                     }
                 }
-                taken = unionAreas(parts.buildings.map(o => o.area));
+                taken = unionAreas([...official, ...parts.buildings.map(o => o.area)]);
             }
             for (const [name, areas] of Object.entries(sources)) {
                 const inside = clipped(unionAreas(areas));
-                parts[name] = subtractAreas(inside, taken);
+                parts[name] = subtractAreas(inside, taken).flatMap(printableAreas);
                 taken = unionAreas([...taken, ...inside]);
             }
             // Forest without roads and water, not a surface of its own but the place for forest trees
@@ -3011,7 +3376,7 @@
             const surfaceAt = c => baseTop + (terrainOn ? Math.max(0, getElevationAt(c.lat, c.lng)) * contentSf : 0);
 
             // Terrain resolution: features are refined down to the size of one terrain grid cell
-            const gs = 32;
+            const gs = terrainDetail;
             const maxEdge = terrainOn ? 2 * Math.min(layout.chw, layout.chd) / gs : 0; // mm
 
             const meshes = {
@@ -3073,6 +3438,12 @@
                 addAreaSlab(meshes.buildings, area, project, surfaceAt, topAt,
                     maxEdge ? Math.min(maxEdge, roofEdge) : (isFinite(roofEdge) ? roofEdge : 0),
                     shape.creases.map(distance => v => distance(v) * contentSf));
+            }
+
+            for (const { solid } of parts.solids) {
+                addSolid(meshes.buildings, solid, layout, surfaceAt, {
+                    layerHeight, minWallMm, sink: Math.min(0.1, baseThickness / 2), scale: contentSf * heightBuildings
+                });
             }
 
             // ===== TREES =====
@@ -3467,7 +3838,7 @@ ${buildXml}  </build>
 
         // Building parts of one building count once
         function countBuildings() {
-            return modelData.buildings.filter(b => !b.uncounted).length;
+            return modelData.buildings.filter(b => !b.uncounted).length + modelData.solids.length;
         }
 
         function updateCounts() {

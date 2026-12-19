@@ -1,1 +1,3 @@
 .mapbox-token
+.geocache/
+__pycache__/
