@@ -3158,7 +3158,7 @@
         }
 
         // Official building: walls and roof as surveyed, the bottom follows the terrain
-        function addSolid(mesh, solid, { project, chw, chd }, surfaceAt, { layerHeight, sink, scale }) {
+        function addSolid(mesh, solid, { project, chw, chd }, surfaceAt, { layerHeight, bottom, scale }) {
             const surface = solid.verts.map(surfaceAt);
             const isGround = new Set(solid.groundVerts);
             const base = Math.min(...solid.groundVerts.map(i => surface[i]));
@@ -3171,7 +3171,7 @@
                     const area = { coords: rings[0].map(i => solid.verts[i]), holes: rings.slice(1).map(r => r.map(i => solid.verts[i])) };
                     for (const piece of clipArea(area, selectedBounds)) {
                         mesh.nextShape();
-                        addAreaSlab(mesh, piece, project, p => surfaceAt(p) - sink, p => roofY(zAt(p), surfaceAt(p)));
+                        addAreaSlab(mesh, piece, project, () => bottom, p => roofY(zAt(p), surfaceAt(p)));
                     }
                 }
             };
@@ -3179,7 +3179,7 @@
 
             const points = solid.verts.map((v, i) => {
                 const p = project(v);
-                return [p.x, isGround.has(i) ? surface[i] - sink : roofY(v.z, surface[i]), p.z];
+                return [p.x, isGround.has(i) ? bottom : roofY(v.z, surface[i]), p.z];
             });
             let polys = { points, tris: solid.tris.map(t => t.slice(0, 3)) };
             if (points.some(p => Math.abs(p[0]) > chw || Math.abs(p[2]) > chd)) {
@@ -3557,6 +3557,22 @@
             }
             addBase(meshes.base, layout, heights, baseTop, baseBottom);
 
+            // Everything on the terrain starts slightly below the lowest base height around it. Base and
+            // surface are triangulated differently, so equal heights would leave thin hollows in
+            // between, which the slicer reports as floating regions.
+            const sink = Math.min(0.1, baseThickness / 2);
+            const lowestBase = ({ west, east, south, north }) => {
+                const cell = (value, from, to) => Math.max(0, Math.min(gs - 1, Math.floor((value - from) / (to - from) * gs)));
+                let low = Infinity;
+                const i0 = cell(north, bounds.north, bounds.south) - 1, i1 = cell(south, bounds.north, bounds.south) + 2;
+                const j0 = cell(west, bounds.west, bounds.east) - 1, j1 = cell(east, bounds.west, bounds.east) + 2;
+                for (let i = Math.max(0, i0); i <= Math.min(gs, i1); i++) {
+                    for (let j = Math.max(0, j0); j <= Math.min(gs, j1); j++) low = Math.min(low, heights[i][j]);
+                }
+                return low - sink;
+            };
+            const bottomAt = c => lowestBase({ west: c.lng, east: c.lng, south: c.lat, north: c.lat });
+
             const parts = getSurfaceParts(bounds, contentSf, minWallMm,
                 { buildings: buildingsOn, roads: roadsOn, water: waterOn, green: greenOn, landuse: landuseOn, trees: on('layerTrees') });
 
@@ -3573,11 +3589,9 @@
             for (const name of ['roads', 'water', 'green', 'landuse', 'ground']) {
                 const mesh = name === 'ground' ? meshes.base : meshes[name];
                 const h = layerHeight + (raise[name] || 0);
-                // The ground has the color of the base and reaches slightly into it, so both fuse
-                const sink = name === 'ground' ? Math.min(0.1, baseThickness / 2) : 0;
                 for (const area of parts[name]) {
                     mesh.nextShape();
-                    addAreaSlab(mesh, area, project, c => surfaceAt(c) - sink, c => surfaceAt(c) + h, maxEdge);
+                    addAreaSlab(mesh, area, project, bottomAt, c => surfaceAt(c) + h, maxEdge);
                 }
             }
 
@@ -3589,21 +3603,21 @@
                 const scale = contentSf * heightBuildings;
                 const topAt = c => ground + layerHeight + Math.max((shape.eaves + shape.rise(c)) * scale, MIN_HEIGHT);
                 const roofEdge = Math.max(shape.maxEdge * contentSf, 0.3);
-                addAreaSlab(meshes.buildings, area, project, surfaceAt, topAt,
+                addAreaSlab(meshes.buildings, area, project, bottomAt, topAt,
                     maxEdge ? Math.min(maxEdge, roofEdge) : (isFinite(roofEdge) ? roofEdge : 0),
                     shape.creases.map(distance => v => distance(v) * contentSf));
             }
 
             for (const { solid } of parts.solids) {
                 addSolid(meshes.buildings, solid, layout, surfaceAt, {
-                    layerHeight, sink: Math.min(0.1, baseThickness / 2), scale: contentSf * heightBuildings
+                    layerHeight, bottom: lowestBase(solid.bbox || coordsBBox(solid.verts)), scale: contentSf * heightBuildings
                 });
             }
 
             for (const { area, solid, zAt } of parts.walls) {
                 meshes.buildings.nextShape();
                 const base = Math.min(...solid.groundVerts.map(i => surfaceAt(solid.verts[i])));
-                addAreaSlab(meshes.buildings, area, project, surfaceAt, c => Math.max(
+                addAreaSlab(meshes.buildings, area, project, bottomAt, c => Math.max(
                     base + layerHeight + (zAt(c) - solid.ground) * contentSf * heightBuildings, surfaceAt(c) + layerHeight + MIN_HEIGHT), maxEdge);
             }
 
