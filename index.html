@@ -232,6 +232,33 @@
             color: var(--accent);
         }
         
+        .custom-size {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 12px;
+            color: var(--text-secondary);
+            margin-bottom: 10px;
+        }
+
+        .custom-size input {
+            flex: 1;
+            min-width: 0;
+            padding: 10px;
+            background: var(--bg-tertiary);
+            border: 1px solid var(--border);
+            border-radius: 6px;
+            color: var(--text-primary);
+            font-family: inherit;
+            font-size: 13px;
+            text-align: center;
+        }
+
+        .custom-size input:focus {
+            outline: none;
+            border-color: var(--accent);
+        }
+
         /* Status */
         .status {
             background: var(--bg-tertiary);
@@ -721,7 +748,13 @@
                         <button class="frame-btn" data-w="130" data-h="180">13×18</button>
                         <button class="frame-btn" data-w="150" data-h="100">15×10</button>
                         <button class="frame-btn" data-w="100" data-h="150">10×15</button>
-                        <button class="frame-btn" data-w="0" data-h="0">Frei</button>
+                        <button class="frame-btn" id="frameFree" data-w="0" data-h="0">Frei</button>
+                    </div>
+                    <div class="custom-size" id="customSize" style="display:none;">
+                        <input type="number" id="customW" min="20" max="1000" step="1" placeholder="Breite (auto)" aria-label="Breite in mm">
+                        <span>×</span>
+                        <input type="number" id="customH" min="20" max="1000" step="1" placeholder="Höhe (auto)" aria-label="Höhe in mm">
+                        <span>mm</span>
                     </div>
                     <div class="slider-row" id="freeSizeRow" style="display:none;">
                         <div class="slider-header">
@@ -1386,6 +1419,49 @@
             return null;  // Free mode - no constraint
         }
 
+        // Own frame size (mm) of the free format; a missing value follows from the drawn shape
+        function readCustomSize() {
+            const [w, h] = ['customW', 'customH'].map(id => {
+                const input = document.getElementById(id);
+                const value = Math.round(parseFloat(input.value));
+                if (!(value > 0)) {
+                    input.value = '';
+                    return 0;
+                }
+                input.value = Math.max(+input.min, Math.min(+input.max, value));
+                return +input.value;
+            });
+            const free = document.getElementById('frameFree');
+            free.dataset.w = w;
+            free.dataset.h = h;
+            document.getElementById('freeSizeRow').style.display = w || h ? 'none' : 'block';
+        }
+
+        // Give the selection the proportions of the frame; center and area stay the same
+        function fitSelectionToFrame() {
+            const ratio = getFrameAspectRatio();
+            const { west, east, south, north } = selectedBounds;
+            const lat = (south + north) / 2, lng = (west + east) / 2;
+            const cosLat = Math.cos(lat * Math.PI / 180);
+            const width = (east - west) * cosLat, height = north - south;
+            if (!ratio || Math.abs(width / height / ratio - 1) < 0.005) {
+                update3DPreview();
+                syncUrl();
+                return;
+            }
+            const h = Math.sqrt(width * height / ratio) / 2, w = h * ratio / cosLat;
+            draw.deleteAll();
+            draw.add({
+                type: 'Feature',
+                geometry: {
+                    type: 'Polygon',
+                    coordinates: [[[lng - w, lat - h], [lng + w, lat - h], [lng + w, lat + h], [lng - w, lat + h], [lng - w, lat - h]]]
+                },
+                properties: {}
+            });
+            onDrawUpdate();
+        }
+
         function initMap() {
             mapboxgl.accessToken = MAPBOX_TOKEN;
 
@@ -1628,7 +1704,15 @@
                 const params = urlParams;
                 const frameBtn = [...document.querySelectorAll('.frame-btn')]
                     .find(btn => `${btn.dataset.w}x${btn.dataset.h}` === params.get('f'));
-                if (frameBtn) frameBtn.click();
+                const customSize = /^(\d+)x(\d+)$/.exec(params.get('f') || '');
+                if (frameBtn) {
+                    frameBtn.click();
+                } else if (customSize) {
+                    document.getElementById('customW').value = customSize[1];
+                    document.getElementById('customH').value = customSize[2];
+                    readCustomSize();
+                    document.getElementById('frameFree').click();
+                }
                 let restored = null;
                 if (params.has('s') && params.has('w') && params.has('n') && params.has('e')) {
                     const b = {
@@ -2856,10 +2940,10 @@
                 const pad = Math.min(paddingMm, Math.min(width, depth) * 0.45);
                 contentSf = Math.min((width - 2 * pad) / realWidthM, (depth - 2 * pad) / realDepthM);
             } else {
-                // Free mode - longest side (including padding) is the model size
-                const size = parseFloat(document.getElementById('sliderModelSize').value);
+                // Free mode - the entered side, else the longest one, includes the padding
+                const size = frameW || frameH || parseFloat(document.getElementById('sliderModelSize').value);
                 const pad = Math.min(paddingMm, size * 0.45);
-                contentSf = (size - 2 * pad) / Math.max(realWidthM, realDepthM);
+                contentSf = (size - 2 * pad) / (frameW ? realWidthM : frameH ? realDepthM : Math.max(realWidthM, realDepthM));
                 width = realWidthM * contentSf + 2 * pad;
                 depth = realDepthM * contentSf + 2 * pad;
             }
@@ -3761,25 +3845,32 @@ ${buildXml}  </build>
                     const w = parseInt(btn.dataset.w);
                     const h = parseInt(btn.dataset.h);
 
-                    if (w === 0) {
-                        // Free mode
-                        document.getElementById('freeSizeRow').style.display = 'block';
-                        document.getElementById('frameSizeDisplay').style.display = 'none';
-                    } else {
-                        // Fixed frame size
-                        document.getElementById('freeSizeRow').style.display = 'none';
-                        document.getElementById('frameSizeDisplay').style.display = 'block';
-                        document.getElementById('frameSizeText').textContent = `${w} × ${h} mm`;
-                    }
+                    const isFree = btn.id === 'frameFree';
+                    document.getElementById('customSize').style.display = isFree ? 'flex' : 'none';
+                    document.getElementById('freeSizeRow').style.display = isFree && !w && !h ? 'block' : 'none';
+                    document.getElementById('frameSizeDisplay').style.display = isFree ? 'none' : 'block';
+                    document.getElementById('frameSizeText').textContent = `${w} × ${h} mm`;
 
-                    // Clear existing selection when changing frame format (aspect ratio changes)
                     if (!wasActive && selectedBounds) {
-                        draw.deleteAll();
-                        onDrawDelete();
-                        const format = w === 0 ? 'Freies Format' : `Rahmen ${w}×${h}mm`;
-                        setStatus(`${format} gewählt. Bitte neu zeichnen.`, '');
+                        if (isFree) {
+                            // Any selection suits the free format
+                            fitSelectionToFrame();
+                        } else {
+                            // Clear existing selection when changing frame format (aspect ratio changes)
+                            draw.deleteAll();
+                            onDrawDelete();
+                            setStatus(`Rahmen ${w}×${h}mm gewählt. Bitte neu zeichnen.`, '');
+                        }
                     }
                     syncUrl();
+                };
+            });
+
+            ['customW', 'customH'].forEach(id => {
+                document.getElementById(id).onchange = () => {
+                    readCustomSize();
+                    if (selectedBounds) fitSelectionToFrame();
+                    else syncUrl();
                 };
             });
 
