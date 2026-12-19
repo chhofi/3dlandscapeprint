@@ -928,10 +928,10 @@
                     <div class="section-title">3D-Druck Optionen</div>
                     <div class="slider-row">
                         <div class="slider-header">
-                            <span>Min. Wandstärke</span>
-                            <span class="slider-value" id="valMinWall">0.4mm</span>
+                            <span>Mindestbreite (Wege, Bäche, Mauern)</span>
+                            <span class="slider-value" id="valMinWall">0.8mm</span>
                         </div>
-                        <input type="range" id="sliderMinWall" min="0.4" max="2" step="0.1" value="0.4">
+                        <input type="range" id="sliderMinWall" min="0.4" max="2" step="0.1" value="0.8">
                     </div>
                     <label class="layer" style="margin-top:8px;opacity:0.4;pointer-events:none;">
                         <input type="checkbox" id="optMergeAll" disabled>
@@ -983,6 +983,8 @@
         let MAPBOX_TOKEN = localStorage.getItem('mapbox_token') || '';
 
         const METERS_PER_DEG = 111000;
+        const MIN_HEIGHT = 0.4; // mm - so low buildings and raised roads still get printed
+        const NOZZLE_LINE = 0.42; // mm - narrower gaps and strips vanish in the slicer
         const GROUND_LAYER = 0.6; // mm - thickness of ground and landuse when the surface is not flush
 
         const COLORS = {
@@ -1107,6 +1109,38 @@
                 if (result.every(exact)) break;
             }
             return result;
+        }
+
+        // Grow (or with a negative distance shrink) areas by a real distance in meters
+        function offsetAreas(areas, meters) {
+            if (!areas.length) return [];
+            const { ClipperOffset, JoinType, EndType, PolyTree } = ClipperLib;
+            const stretch = Math.cos(areas[0].coords[0].lat * Math.PI / 180); // equal scale in both directions
+            const scaled = (list, f) => list.map(({ coords, holes }) => {
+                const ring = r => r.map(c => ({ lat: c.lat, lng: c.lng * f }));
+                return { coords: ring(coords), holes: (holes || []).map(ring) };
+            });
+            const offset = new ClipperOffset();
+            offset.AddPaths(areasToPaths(scaled(areas, stretch)), JoinType.jtMiter, EndType.etClosedPolygon);
+            const tree = new PolyTree();
+            offset.Execute(tree, meters / METERS_PER_DEG * CLIP_SCALE);
+            return scaled(treeToAreas(tree), 1 / stretch);
+        }
+
+        // Average width and length in meters of a long, narrow area
+        function stripSize(areas) {
+            let area = 0, edge = 0;
+            for (const { coords, holes } of areas) {
+                const cosLat = Math.cos(coords[0].lat * Math.PI / 180);
+                [coords, ...holes].forEach((ring, i) => {
+                    area += (i ? -1 : 1) * ringSize(ring) * cosLat * METERS_PER_DEG ** 2;
+                    ring.forEach((c, k) => {
+                        const d = ring[(k + 1) % ring.length];
+                        edge += Math.hypot((d.lng - c.lng) * cosLat, d.lat - c.lat) * METERS_PER_DEG;
+                    });
+                });
+            }
+            return { width: 2 * area / edge, length: edge / 2 };
         }
 
         // Selection rectangle as an area
@@ -3124,11 +3158,11 @@
         }
 
         // Official building: walls and roof as surveyed, the bottom follows the terrain
-        function addSolid(mesh, solid, { project, chw, chd }, surfaceAt, { layerHeight, minWallMm, sink, scale }) {
+        function addSolid(mesh, solid, { project, chw, chd }, surfaceAt, { layerHeight, sink, scale }) {
             const surface = solid.verts.map(surfaceAt);
             const isGround = new Set(solid.groundVerts);
             const base = Math.min(...solid.groundVerts.map(i => surface[i]));
-            const roofY = (z, surf) => Math.max(base + layerHeight + (z - solid.ground) * scale, surf + layerHeight + minWallMm);
+            const roofY = (z, surf) => Math.max(base + layerHeight + (z - solid.ground) * scale, surf + layerHeight + MIN_HEIGHT);
 
             // For gaps in the source: one closed block per roof area
             const addBlocks = () => {
@@ -3304,7 +3338,7 @@
             const { project, contentSf, chw, chd } = layout;
             const placed = [], grid = new Map(), CELL = 4;
             const solidAreas = parts.solids.flatMap(o => o.areas.map(area => ({ area, bbox: coordsBBox(area.coords) })));
-            const buildings = [...parts.buildings, ...solidAreas].map(b => {
+            const buildings = [...parts.buildings, ...parts.walls, ...solidAreas].map(b => {
                 const { west, east, south, north } = b.bbox;
                 const a = project({ lat: north, lng: west }), c = project({ lat: south, lng: east });
                 return { x0: a.x, x1: c.x, z0: a.z, z1: c.z, rings: [b.area.coords, ...b.area.holes].map(r => r.map(project)) };
@@ -3402,13 +3436,18 @@
             };
 
             // Official buildings inside the model area; they come first, OSM only fills the gaps
-            const solids = layers.buildings ? modelData.solids.map(solid => {
+            const allSolids = layers.buildings ? modelData.solids.map(solid => {
                 const verts = solid.verts;
                 const footprint = solid.groundVerts.length ? unionAreas(solid.tris.filter(t => t[3])
                     .map(t => ({ coords: [verts[t[0]], verts[t[1]], verts[t[2]]], holes: [] }))) : [];
-                return { solid, bbox: coordsBBox(verts), areas: clipped(footprint) };
+                return { solid, bbox: coordsBBox(verts), footprint, areas: clipped(footprint) };
             }).filter(o => o.areas.length) : [];
-            const parts = { buildings: [], solids };
+            const thinWalls = new Set(allSolids.filter(({ footprint }) => {
+                const { width, length } = stripSize(footprint);
+                return width * contentSf < minWallMm && length > 10 * width;
+            }));
+            const solids = allSolids.filter(o => !thinWalls.has(o));
+            const parts = { buildings: [], solids, walls: [] };
             const official = solids.flatMap(o => o.areas);
             let taken = unionAreas(official);
             if (layers.buildings) {
@@ -3423,8 +3462,34 @@
                 }
                 taken = unionAreas([...official, ...parts.buildings.map(o => o.area)]);
             }
+            // Walls too thin to print: each roof section widened to the minimum, the highest first
+            const obstacles = (thinWalls.size ? taken : []).map(area => ({ area, bbox: coordsBBox(area.coords) }));
+            for (const { solid } of thinWalls) {
+                const sections = solid.roofs.map(rings => {
+                    const [coords, ...holes] = rings.map(ring => ring.map(i => solid.verts[i]));
+                    const plane = planeOf(coords), heights = coords.map(c => c.z);
+                    const low = Math.min(...heights), top = Math.max(...heights);
+                    return { area: { coords, holes }, zAt: c => Math.max(low, Math.min(top, plane(c))), top };
+                }).sort((a, b) => b.top - a.top);
+                for (const { area, zAt } of sections) {
+                    const missing = minWallMm / contentSf - stripSize([area]).width;
+                    for (const wide of clipped(offsetAreas([area], Math.max(0, missing / 2)))) {
+                        const bbox = coordsBBox(wide.coords);
+                        const near = [...obstacles, ...parts.walls].filter(o => bboxOverlap(o.bbox, bbox)).map(o => o.area);
+                        parts.walls.push(...subtractAreas([wide], near).flatMap(printableAreas)
+                            .map(piece => ({ area: piece, bbox: coordsBBox(piece.coords), solid, zAt })));
+                    }
+                }
+            }
+            if (parts.walls.length) taken = unionAreas([...taken, ...parts.walls.map(o => o.area)]);
             for (const [name, areas] of Object.entries(sources)) {
-                const inside = clipped(unionAreas(areas));
+                let joined = unionAreas(areas);
+                if (name === 'roads') {
+                    // Close gaps between roads that are too narrow to print
+                    const gap = NOZZLE_LINE / 2 / contentSf;
+                    joined = unionAreas([...joined, ...offsetAreas(offsetAreas(joined, gap), -gap)]);
+                }
+                const inside = clipped(joined);
                 parts[name] = subtractAreas(inside, taken).flatMap(printableAreas);
                 taken = unionAreas([...taken, ...inside]);
             }
@@ -3501,9 +3566,9 @@
             const flush = on('flushMode');
             const layerHeight = flush ? val('sliderHeightFlush') : GROUND_LAYER;
             const raise = flush ? {} : {
-                roads: Math.max(heightRoads, minWallMm),
-                green: Math.max(heightGreen, minWallMm),
-                water: Math.max(heightWater, minWallMm)
+                roads: Math.max(heightRoads, MIN_HEIGHT),
+                green: Math.max(heightGreen, MIN_HEIGHT),
+                water: Math.max(heightWater, MIN_HEIGHT)
             };
             for (const name of ['roads', 'water', 'green', 'landuse', 'ground']) {
                 const mesh = name === 'ground' ? meshes.base : meshes[name];
@@ -3522,7 +3587,7 @@
                 // Level eaves above the highest terrain point of the whole building
                 const ground = Math.max(...(building.outline || building.coords).map(surfaceAt));
                 const scale = contentSf * heightBuildings;
-                const topAt = c => ground + layerHeight + Math.max((shape.eaves + shape.rise(c)) * scale, minWallMm);
+                const topAt = c => ground + layerHeight + Math.max((shape.eaves + shape.rise(c)) * scale, MIN_HEIGHT);
                 const roofEdge = Math.max(shape.maxEdge * contentSf, 0.3);
                 addAreaSlab(meshes.buildings, area, project, surfaceAt, topAt,
                     maxEdge ? Math.min(maxEdge, roofEdge) : (isFinite(roofEdge) ? roofEdge : 0),
@@ -3531,8 +3596,15 @@
 
             for (const { solid } of parts.solids) {
                 addSolid(meshes.buildings, solid, layout, surfaceAt, {
-                    layerHeight, minWallMm, sink: Math.min(0.1, baseThickness / 2), scale: contentSf * heightBuildings
+                    layerHeight, sink: Math.min(0.1, baseThickness / 2), scale: contentSf * heightBuildings
                 });
+            }
+
+            for (const { area, solid, zAt } of parts.walls) {
+                meshes.buildings.nextShape();
+                const base = Math.min(...solid.groundVerts.map(i => surfaceAt(solid.verts[i])));
+                addAreaSlab(meshes.buildings, area, project, surfaceAt, c => Math.max(
+                    base + layerHeight + (zAt(c) - solid.ground) * contentSf * heightBuildings, surfaceAt(c) + layerHeight + MIN_HEIGHT), maxEdge);
             }
 
             // ===== TREES =====
