@@ -766,6 +766,7 @@
                     <div class="frame-size-display" id="frameSizeDisplay">
                         <span id="frameSizeText">18 × 13 cm</span>
                     </div>
+                    <div id="totalSize" style="font-size:11px;color:var(--text-secondary);margin-top:8px;text-align:center;"></div>
                 </div>
 
                 <button class="advanced-toggle" id="advancedToggle">
@@ -920,7 +921,7 @@
                         <input type="range" id="sliderPadding" min="0" max="20" step="1" value="4">
                     </div>
                     <div style="font-size:11px;color:#666;margin-top:4px;line-height:1.4;">
-                        Flacher Bereich am Rand für Bilderrahmen-Montage
+                        Flacher Bereich für die Bilderrahmen-Montage, kommt außen zum Rahmen-Format dazu
                     </div>
                 </div>
 
@@ -1350,6 +1351,7 @@
         }
 
         function updateSelectionOverlay() {
+            updateTotalSize();
             let src = null;
             try {
                 src = map && map.getSource('selection-rotated');
@@ -1440,20 +1442,30 @@
             initUI();
         }
 
-        // Aspect ratio (width/height) of the printable content area of the active frame preset
+        // Aspect ratio (width/height) of the active frame format; its size is the model area without the border
         function getFrameAspectRatio() {
             const activeBtn = document.querySelector('.frame-btn.active');
             const w = parseFloat(activeBtn?.dataset.w || 0);
             const h = parseFloat(activeBtn?.dataset.h || 0);
-            if (w > 0 && h > 0) {
-                const paddingMm = parseFloat(document.getElementById('sliderPadding').value);
-                const pad = Math.min(paddingMm, Math.min(w, h) * 0.45);
-                return (w - 2 * pad) / (h - 2 * pad);
-            }
-            return null;  // Free mode - no constraint
+            return w > 0 && h > 0 ? w / h : null;  // Free mode - no constraint
         }
 
         const formatCm = mm => String(mm / 10).replace('.', ',');
+
+        // Size of the whole print: model area plus flat border
+        function updateTotalSize() {
+            const frame = document.querySelector('.frame-btn.active').dataset;
+            const pad = 2 * parseFloat(document.getElementById('sliderPadding').value);
+            let size = null;
+            if (selectedBounds) {
+                const { width, depth } = computeLayout();
+                size = [width, depth];
+            } else if (+frame.w && +frame.h) {
+                size = [+frame.w + pad, +frame.h + pad];
+            }
+            document.getElementById('totalSize').textContent = size
+                ? `Druck mit Rand: ${size.map(mm => formatCm(Math.round(mm * 10) / 10)).join(' × ')} cm` : '';
+        }
 
         // Own frame size of the free format, entered in cm and kept in mm; a missing value follows from the drawn shape
         function readCustomSize() {
@@ -1477,15 +1489,14 @@
         }
 
         // Give the selection the proportions of the frame; center and area stay the same
-        function fitSelectionToFrame() {
+        function fitSelectionToFrame(apply = onDrawUpdate, keep = () => { update3DPreview(); syncUrl(); }) {
             const ratio = getFrameAspectRatio();
             const { west, east, south, north } = selectedBounds;
             const lat = (south + north) / 2, lng = (west + east) / 2;
             const cosLat = Math.cos(lat * Math.PI / 180);
             const width = (east - west) * cosLat, height = north - south;
             if (!ratio || Math.abs(width / height / ratio - 1) < 0.005) {
-                update3DPreview();
-                syncUrl();
+                keep();
                 return;
             }
             const h = Math.sqrt(width * height / ratio) / 2, w = h * ratio / cosLat;
@@ -1498,7 +1509,7 @@
                 },
                 properties: {}
             });
-            onDrawUpdate();
+            apply();
         }
 
         function initMap() {
@@ -1781,7 +1792,15 @@
                     });
                     if (!urlHasView) map.fitBounds([[w, s], [e, n]], { padding: 60 });
                     urlSyncReady = true;
-                    onDrawCreate();
+                    // Older links have slightly different proportions, as the border was part of the frame
+                    const ratio = getFrameAspectRatio();
+                    const current = (e - w) * Math.cos((s + n) / 2 * Math.PI / 180) / (n - s);
+                    if (params.has('f') && ratio && Math.abs(current / ratio - 1) < 0.05) {
+                        selectedBounds = boundsFromDraw();
+                        fitSelectionToFrame(onDrawCreate, onDrawCreate);
+                    } else {
+                        onDrawCreate();
+                    }
                 }
                 urlSyncReady = true;
                 syncUrl();
@@ -2965,27 +2984,27 @@
             const realWidthM = (east - west) * METERS_PER_DEG * cosLat;
             const realDepthM = (north - south) * METERS_PER_DEG;
 
-            const paddingMm = parseFloat(document.getElementById('sliderPadding').value);
+            const pad = parseFloat(document.getElementById('sliderPadding').value);
             const activeFrameBtn = document.querySelector('.frame-btn.active');
             const frameW = parseFloat(activeFrameBtn?.dataset.w || 0);
             const frameH = parseFloat(activeFrameBtn?.dataset.h || 0);
 
+            // Size of the model area; the flat border is added around it
             let width, depth, contentSf;
             if (frameW > 0 && frameH > 0) {
-                // Fixed frame size - fit selection into the frame minus padding.
-                // If the aspect ratios differ, the leftover space becomes extra flat border.
+                // If the aspect ratios differ, the leftover space becomes extra flat border
                 width = frameW;
                 depth = frameH;
-                const pad = Math.min(paddingMm, Math.min(width, depth) * 0.45);
-                contentSf = Math.min((width - 2 * pad) / realWidthM, (depth - 2 * pad) / realDepthM);
+                contentSf = Math.min(width / realWidthM, depth / realDepthM);
             } else {
-                // Free mode - the entered side, else the longest one, includes the padding
+                // Free mode - the entered side, else the longest one
                 const size = frameW || frameH || parseFloat(document.getElementById('sliderModelSize').value);
-                const pad = Math.min(paddingMm, size * 0.45);
-                contentSf = (size - 2 * pad) / (frameW ? realWidthM : frameH ? realDepthM : Math.max(realWidthM, realDepthM));
-                width = realWidthM * contentSf + 2 * pad;
-                depth = realDepthM * contentSf + 2 * pad;
+                contentSf = size / (frameW ? realWidthM : frameH ? realDepthM : Math.max(realWidthM, realDepthM));
+                width = realWidthM * contentSf;
+                depth = realDepthM * contentSf;
             }
+            width += 2 * pad;
+            depth += 2 * pad;
 
             return {
                 width, depth, contentSf,
@@ -3912,6 +3931,7 @@ ${buildXml}  </build>
             ].forEach(([sliderId, labelId, unit]) => {
                 document.getElementById(sliderId).oninput = e => {
                     document.getElementById(labelId).textContent = e.target.value + unit;
+                    updateTotalSize();
                     if (selectedBounds) update3DPreview();
                 };
             });
@@ -3925,6 +3945,8 @@ ${buildXml}  </build>
             rotationSlider.onchange = () => {
                 if (selectedBounds) applySelectionChange();
             };
+
+            updateTotalSize();
 
             // Frame preset buttons
             document.querySelectorAll('.frame-btn').forEach(btn => {
@@ -3953,6 +3975,7 @@ ${buildXml}  </build>
                             setStatus(`Rahmen ${formatCm(w)} × ${formatCm(h)} cm gewählt. Bitte neu zeichnen.`, '');
                         }
                     }
+                    updateTotalSize();
                     syncUrl();
                 };
             });
@@ -3960,6 +3983,7 @@ ${buildXml}  </build>
             ['customW', 'customH'].forEach(id => {
                 document.getElementById(id).onchange = () => {
                     readCustomSize();
+                    updateTotalSize();
                     if (selectedBounds) fitSelectionToFrame();
                     else syncUrl();
                 };
