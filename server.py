@@ -7,12 +7,14 @@ Downloaded tiles are converted to a compact form and kept in .geocache/.
 
     python3 server.py [port]
 
-To add a region, write a provider class like Bavaria and append it to PROVIDERS. The first
-provider that has data for the requested area wins; the page falls back to OpenStreetMap and
-Mapbox when none has.
+To add a region, write a provider class like Bavaria and append it to PROVIDERS. Every provider
+that covers the requested area contributes: buildings are joined, terrain gaps of one provider
+are filled by the next (areas on a state border). The page falls back to OpenStreetMap and
+Mapbox when none has data.
 """
 import array
 import gzip
+import io
 import json
 import math
 import os
@@ -24,6 +26,8 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import zipfile
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -200,10 +204,12 @@ def parse_geotiff_float(data):
         if struct.calcsize(fmt) > 4:
             pos = struct.unpack(e + 'I', data[pos:pos + 4])[0]
         tags[tag] = struct.unpack(fmt, data[pos:pos + struct.calcsize(fmt)])
-    if tags[258][0] != 32 or tags[339][0] != 3 or tags[259][0] not in (1, 5) or tags.get(317, (1,))[0] != 1 or 273 not in tags:
+    compression = tags[259][0]
+    if tags[258][0] != 32 or tags[339][0] != 3 or compression not in (1, 5, 8, 32946) or tags.get(317, (1,))[0] != 1 or 273 not in tags:
         raise ValueError('unsupported GeoTIFF variant')
+    unpack = {1: bytes, 5: lzw_decode, 8: zlib.decompress, 32946: zlib.decompress}[compression]
     strips = [data[o:o + n] for o, n in zip(tags[273], tags[279])]
-    values = array.array('f', b''.join(lzw_decode(s) if tags[259][0] == 5 else s for s in strips))
+    values = array.array('f', b''.join(unpack(s) for s in strips))
     if (e == '<') != (sys.byteorder == 'little'):
         values.byteswap()
     if len(values) != tags[256][0] * tags[257][0]:
@@ -212,30 +218,38 @@ def parse_geotiff_float(data):
 
 
 # ---------- providers ----------
-class Bavaria:
-    """Bayerische Vermessungsverwaltung: LoD2 buildings (2 km tiles), DGM1 terrain (1 km tiles, 1 m grid)."""
-    attribution = 'Bayerische Vermessungsverwaltung – www.geodaten.bayern.de (CC BY 4.0)'
+NO_DATA = -9999.0
+
+
+class Provider:
+    """Official data of one region in UTM tiles. Subclasses load the tiles (see Bavaria)."""
     zone = 32
-    area = {'south': 47.2, 'west': 8.9, 'north': 50.6, 'east': 13.9}
-    hosts = ('https://download2.bayernwolke.de', 'https://download1.bayernwolke.de')
+    terrain_km = 1     # size of a terrain tile
+    terrain_east0 = 0  # km; tile grid offset, e.g. 1 when tiles start at odd eastings
 
     def covers(self, box):
         a = self.area
         return box['south'] < a['north'] and box['north'] > a['south'] and box['west'] < a['east'] and box['east'] > a['west']
 
-    def _tiles(self, box, km):
+    def _tiles(self, box, km, east0=0):
         pts = [to_utm(box[a], box[b], self.zone) for a in ('south', 'north') for b in ('west', 'east')]
         size = km * 1000
-        for e in range(int(min(p[0] for p in pts) // size), int(max(p[0] for p in pts) // size) + 1):
+        for e in range(int((min(p[0] for p in pts) - east0 * 1000) // size), int((max(p[0] for p in pts) - east0 * 1000) // size) + 1):
             for n in range(int(min(p[1] for p in pts) // size), int(max(p[1] for p in pts) // size) + 1):
-                yield e * km, n * km
+                yield e * km + east0, n * km
+
+    def building_tile(self, e, n):
+        """Converted tile (gzipped JSON from parse_citygml_lod2) or None."""
+        raise NotImplementedError
+
+    def terrain_tile(self, e, n):
+        """Converted tile (gzipped float32, terrain_km * 1000 squared, row 0 = north) or None."""
+        raise NotImplementedError
 
     def buildings(self, box):
         found, available = {}, False
-        for e, n in self._tiles(box, 2):
-            raw = cached_tile(f'by-lod2-{e}_{n}.json.gz', [f'{h}/a/lod2/citygml/{e}_{n}.gml' for h in self.hosts],
-                              lambda data: gzip.compress(json.dumps(parse_citygml_lod2(data.decode('utf-8'), self.zone),
-                                                                    separators=(',', ':')).encode()))
+        for e, n in self._tiles(box, self.buildings_km, self.buildings_east0):
+            raw = self.building_tile(e, n)
             if raw is None:
                 continue
             available = True
@@ -247,24 +261,18 @@ class Bavaria:
 
     def terrain(self, box, n):
         """(n+1) x (n+1) heights, rows from south to north; None where there is no data."""
-        tiles = {}
-
-        def convert(data):
-            width, height, values = parse_geotiff_float(data)
-            if (width, height) != (1000, 1000):
-                raise ValueError('unexpected tile size')
-            return gzip.compress(values.tobytes(), 4)
+        tiles, size = {}, self.terrain_km * 1000
 
         def height_at(x, y):
-            key = (int(x // 1000), int(y // 1000))
+            col, row = x - self.terrain_east0 * 1000, y
+            key = (int(col // size) * self.terrain_km + self.terrain_east0, int(row // size) * self.terrain_km)
             if key not in tiles:
-                raw = cached_tile(f'by-dgm1-{key[0]}_{key[1]}.f32.gz',
-                                  [f'{h}/a/dgm/dgm1/{key[0]}_{key[1]}.tif' for h in self.hosts], convert)
+                raw = self.terrain_tile(*key)
                 tiles[key] = array.array('f', gzip.decompress(raw)) if raw else None
             tile = tiles[key]
             if tile is None:
                 return None
-            v = tile[(999 - int(y % 1000)) * 1000 + int(x % 1000)]
+            v = tile[(size - 1 - int(row % size)) * size + int(col % size)]
             return v if v > -1000 else None
 
         # Average a few samples per grid cell, so single ditches or walls do not cause spikes
@@ -282,16 +290,126 @@ class Bavaria:
         return rows if any(v is not None for row in rows for v in row) else None
 
 
-PROVIDERS = [Bavaria()]
+def lod2_to_cache(text_or_texts, zone):
+    texts = [text_or_texts] if isinstance(text_or_texts, str) else text_or_texts
+    return gzip.compress(json.dumps([b for t in texts for b in parse_citygml_lod2(t, zone)], separators=(',', ':')).encode())
 
 
-def first_result(box, load):
+class Bavaria(Provider):
+    """Bayerische Vermessungsverwaltung: LoD2 buildings (2 km tiles), DGM1 terrain (1 km tiles, 1 m grid)."""
+    attribution = 'Bayerische Vermessungsverwaltung – www.geodaten.bayern.de (CC BY 4.0)'
+    area = {'south': 47.2, 'west': 8.9, 'north': 50.6, 'east': 13.9}
+    hosts = ('https://download2.bayernwolke.de', 'https://download1.bayernwolke.de')
+    buildings_km, buildings_east0 = 2, 0
+
+    def building_tile(self, e, n):
+        return cached_tile(f'by-lod2-{e}_{n}.json.gz', [f'{h}/a/lod2/citygml/{e}_{n}.gml' for h in self.hosts],
+                           lambda data: lod2_to_cache(data.decode('utf-8'), self.zone))
+
+    def terrain_tile(self, e, n):
+        def convert(data):
+            width, height, values = parse_geotiff_float(data)
+            if (width, height) != (1000, 1000):
+                raise ValueError('unexpected tile size')
+            return gzip.compress(values.tobytes(), 4)
+
+        return cached_tile(f'by-dgm1-{e}_{n}.f32.gz', [f'{h}/a/dgm/dgm1/{e}_{n}.tif' for h in self.hosts], convert)
+
+
+TILE_NAME = re.compile(r'_(\d{3})_(\d{4})_1_')
+
+
+class BadenWuerttemberg(Provider):
+    """LGL Baden-Württemberg Open GeoData: LoD2 buildings and DGM1 terrain, zipped in 2 km tiles.
+
+    Tiles start at odd eastings (km) and even northings. A DGM1 zip holds up to four 1 km files,
+    as XYZ text (x y z per 1 m cell, centers at .5) or as GeoTIFF.
+    """
+    attribution = 'Datenquelle: LGL, www.lgl-bw.de (dl-de/by-2-0)'
+    area = {'south': 47.5, 'west': 7.4, 'north': 49.8, 'east': 10.6}
+    host = 'https://opengeodata.lgl-bw.de/data'
+    buildings_km, buildings_east0 = 2, 1
+    terrain_km, terrain_east0 = 2, 1
+
+    def building_tile(self, e, n):
+        def convert(data):
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                texts = [z.read(name).decode('utf-8') for name in z.namelist() if name.lower().endswith(('.gml', '.xml'))]
+            if not texts:
+                raise ValueError('no CityGML in LoD2 zip')
+            return lod2_to_cache(texts, self.zone)
+
+        return cached_tile(f'bw-lod2-{e}_{n}.json.gz', [f'{self.host}/lod2/LoD2_32_{e}_{n}_2_bw.zip'], convert)
+
+    def terrain_tile(self, e, n):
+        def convert(data):
+            grid = array.array('f', [NO_DATA]) * (2000 * 2000)
+            e0, n0, found = e * 1000, n * 1000, False
+
+            def put(x, y, z):
+                col, row = int(x - e0), int(y - n0)
+                if 0 <= col < 2000 and 0 <= row < 2000:
+                    grid[(1999 - row) * 2000 + col] = z
+
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                for name in z.namelist():
+                    lower = name.lower()
+                    if lower.endswith('.xyz') or lower.endswith('.txt'):
+                        for line in z.read(name).splitlines():
+                            try:
+                                x, y, h = map(float, line.split()[:3])
+                            except ValueError:  # header or empty line
+                                continue
+                            put(x, y, h)
+                        found = True
+                    elif lower.endswith(('.tif', '.tiff')):
+                        match = TILE_NAME.search(name)
+                        width, height, values = parse_geotiff_float(z.read(name))
+                        if not match or (width, height) != (1000, 1000):
+                            raise ValueError('unexpected DGM1 GeoTIFF: ' + name)
+                        dx, dy = int(match.group(1)) * 1000 - e0, int(match.group(2)) * 1000 - n0
+                        if dx not in (0, 1000) or dy not in (0, 1000):
+                            continue
+                        for r in range(1000):  # GeoTIFF row 0 is the north edge, like the grid
+                            start = (1000 - dy + r) * 2000 + dx
+                            grid[start:start + 1000] = values[r * 1000:(r + 1) * 1000]
+                        found = True
+            if not found:
+                raise ValueError('no terrain in DGM1 zip')
+            return gzip.compress(grid.tobytes(), 4)
+
+        return cached_tile(f'bw-dgm1-{e}_{n}.f32.gz', [f'{self.host}/dgm/dgm1_32_{e}_{n}_2_bw.zip'], convert)
+
+
+PROVIDERS = [Bavaria(), BadenWuerttemberg()]
+
+
+def combined_buildings(box):
+    """Buildings of every provider with data for the area (a border area has two)."""
+    data, sources = None, []
     for provider in PROVIDERS:
         if provider.covers(box):
-            data = load(provider)
-            if data is not None:
-                return {'attribution': provider.attribution, 'data': data}
-    return {'attribution': None, 'data': None}
+            found = provider.buildings(box)
+            if found is not None:
+                data = (data or []) + found
+                sources.append(provider.attribution)
+    return {'attribution': '; '.join(sources) or None, 'data': data}
+
+
+def combined_terrain(box, n):
+    """Terrain of the first provider with data; its gaps are filled by the next ones."""
+    grid, sources = None, []
+    for provider in PROVIDERS:
+        if grid is not None and all(v is not None for row in grid for v in row):
+            break
+        if not provider.covers(box):
+            continue
+        found = provider.terrain(box, n)
+        if found is None:
+            continue
+        sources.append(provider.attribution)
+        grid = found if grid is None else [[a if a is not None else b for a, b in zip(r1, r2)] for r1, r2 in zip(grid, found)]
+    return {'attribution': '; '.join(sources) or None, 'data': grid}
 
 
 # ---------- HTTP ----------
@@ -308,10 +426,10 @@ class Handler(BaseHTTPRequestHandler):
                 if not (0 < box['north'] - box['south'] < MAX_SPAN and 0 < box['east'] - box['west'] < MAX_SPAN):
                     return self.reply(400, b'invalid area', 'text/plain')
                 if url.path == '/api/buildings':
-                    result = first_result(box, lambda p: p.buildings(box))
+                    result = combined_buildings(box)
                 else:
                     n = max(8, min(256, int(query.get('n', ['128'])[0])))
-                    result = first_result(box, lambda p: p.terrain(box, n))
+                    result = combined_terrain(box, n)
                 return self.reply(200, json.dumps(result, separators=(',', ':')).encode(), 'application/json')
             self.reply(404, b'not found', 'text/plain')
         except (KeyError, ValueError) as e:
