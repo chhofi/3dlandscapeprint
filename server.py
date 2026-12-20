@@ -191,8 +191,26 @@ def lzw_decode(data):
     return bytes(out)
 
 
+def undo_float_predictor(raw, width, rows, little):
+    """Undo TIFF predictor 3 on float32 rows: byte differences, bytes grouped most significant first."""
+    out, row_bytes = bytearray(), width * 4
+    order = (3, 2, 1, 0) if little else (0, 1, 2, 3)
+    for r in range(rows):
+        row = bytearray(raw[r * row_bytes:(r + 1) * row_bytes])
+        for i in range(1, row_bytes):
+            row[i] = (row[i] + row[i - 1]) & 0xFF
+        floats = bytearray(row_bytes)
+        for k in range(4):
+            floats[order[k]::4] = row[k * width:(k + 1) * width]
+        out += floats
+    return bytes(out)
+
+
 def parse_geotiff_float(data):
-    """Striped float32 GeoTIFF (uncompressed or LZW): (width, height, array of floats, row 0 = north)."""
+    """float32 GeoTIFF, striped or tiled, uncompressed, LZW or Deflate, with or without float predictor.
+
+    Returns (width, height, array of floats, row 0 = north).
+    """
     e = '<' if data[:2] == b'II' else '>'
     offset = struct.unpack(e + 'I', data[4:8])[0]
     tags = {}
@@ -204,17 +222,39 @@ def parse_geotiff_float(data):
         if struct.calcsize(fmt) > 4:
             pos = struct.unpack(e + 'I', data[pos:pos + 4])[0]
         tags[tag] = struct.unpack(fmt, data[pos:pos + struct.calcsize(fmt)])
-    compression = tags[259][0]
-    if tags[258][0] != 32 or tags[339][0] != 3 or compression not in (1, 5, 8, 32946) or tags.get(317, (1,))[0] != 1 or 273 not in tags:
+    width, height = tags[256][0], tags[257][0]
+    compression, predictor = tags[259][0], tags.get(317, (1,))[0]
+    if tags[258][0] != 32 or tags[339][0] != 3 or tags.get(277, (1,))[0] != 1 \
+            or compression not in (1, 5, 8, 32946) or predictor not in (1, 3):
         raise ValueError('unsupported GeoTIFF variant')
     unpack = {1: bytes, 5: lzw_decode, 8: zlib.decompress, 32946: zlib.decompress}[compression]
-    strips = [data[o:o + n] for o, n in zip(tags[273], tags[279])]
-    values = array.array('f', b''.join(unpack(s) for s in strips))
-    if (e == '<') != (sys.byteorder == 'little'):
+    little = e == '<'
+
+    def block(o, n, w, rows):
+        raw = unpack(data[o:o + n])[:w * rows * 4]
+        return undo_float_predictor(raw, w, rows, little) if predictor == 3 else raw
+
+    if 322 in tags:  # tiled
+        tw, th = tags[322][0], tags[323][0]
+        across = (width + tw - 1) // tw
+        out = bytearray(width * height * 4)
+        for t, (o, n) in enumerate(zip(tags[324], tags[325])):
+            raw = block(o, n, tw, th)
+            x0, y0 = (t % across) * tw, (t // across) * th
+            w = min(tw, width - x0)
+            for r in range(min(th, height - y0)):
+                start = ((y0 + r) * width + x0) * 4
+                out[start:start + w * 4] = raw[r * tw * 4:(r * tw + w) * 4]
+        values = array.array('f', bytes(out))
+    else:
+        rows_per_strip = tags.get(278, (height,))[0]
+        values = array.array('f', b''.join(block(o, n, width, min(rows_per_strip, height - k * rows_per_strip))
+                                           for k, (o, n) in enumerate(zip(tags[273], tags[279]))))
+    if little != (sys.byteorder == 'little'):
         values.byteswap()
-    if len(values) != tags[256][0] * tags[257][0]:
+    if len(values) != width * height:
         raise ValueError('damaged GeoTIFF')
-    return tags[256][0], tags[257][0], values
+    return width, height, values
 
 
 # ---------- providers ----------
@@ -226,6 +266,7 @@ class Provider:
     zone = 32
     terrain_km = 1     # size of a terrain tile
     terrain_east0 = 0  # km; tile grid offset, e.g. 1 when tiles start at odd eastings
+    has_canopy = False # whether canopy_tile delivers heights above the ground
 
     def covers(self, box):
         a = self.area
@@ -246,6 +287,56 @@ class Provider:
         """Converted tile (gzipped float32, terrain_km * 1000 squared, row 0 = north) or None."""
         raise NotImplementedError
 
+    def canopy_tile(self, e, n):
+        """Like terrain_tile, but heights above the ground (nDOM); None where the region has none."""
+        return None
+
+    def grid_reader(self, load):
+        """height_at(x, y) in UTM for tiles of terrain_km from load(e, n); None outside the data."""
+        tiles, size = {}, self.terrain_km * 1000
+
+        def height_at(x, y):
+            col = x - self.terrain_east0 * 1000
+            key = (int(col // size) * self.terrain_km + self.terrain_east0, int(y // size) * self.terrain_km)
+            if key not in tiles:
+                raw = load(*key)
+                tiles[key] = array.array('f', gzip.decompress(raw)) if raw else None
+            tile = tiles[key]
+            if tile is None:
+                return None
+            v = tile[(size - 1 - int(y % size)) * size + int(col % size)]
+            return v if v > -1000 else None
+        return height_at
+
+    def canopy(self, box, n):
+        """n x n cells, rows from south to north: highest point above the ground in each cell (m)."""
+        height_at = self.grid_reader(self.canopy_tile)
+        # The area is small, so UTM is interpolated linearly between its corners
+        sw, se = to_utm(box['south'], box['west'], self.zone), to_utm(box['south'], box['east'], self.zone)
+        nw, ne = to_utm(box['north'], box['west'], self.zone), to_utm(box['north'], box['east'], self.zone)
+        meters = max(math.dist(sw, se), math.dist(sw, nw)) / n
+        k = max(1, min(6, round(meters)))  # samples per cell side, about one per meter
+        rows, found = [], False
+        for i in range(n):
+            row = []
+            for j in range(n):
+                best = None
+                for a in range(k):
+                    v = (i + (a + 0.5) / k) / n
+                    for b in range(k):
+                        u = (j + (b + 0.5) / k) / n
+                        x = (1 - v) * ((1 - u) * sw[0] + u * se[0]) + v * ((1 - u) * nw[0] + u * ne[0])
+                        y = (1 - v) * ((1 - u) * sw[1] + u * se[1]) + v * ((1 - u) * nw[1] + u * ne[1])
+                        h = height_at(x, y)
+                        if h is not None and (best is None or h > best):
+                            best = h
+                if best is not None:
+                    found = True
+                    best = round(max(0.0, best), 1)
+                row.append(best)
+            rows.append(row)
+        return rows if found else None
+
     def buildings(self, box):
         found, available = {}, False
         for e, n in self._tiles(box, self.buildings_km, self.buildings_east0):
@@ -261,19 +352,7 @@ class Provider:
 
     def terrain(self, box, n):
         """(n+1) x (n+1) heights, rows from south to north; None where there is no data."""
-        tiles, size = {}, self.terrain_km * 1000
-
-        def height_at(x, y):
-            col, row = x - self.terrain_east0 * 1000, y
-            key = (int(col // size) * self.terrain_km + self.terrain_east0, int(row // size) * self.terrain_km)
-            if key not in tiles:
-                raw = self.terrain_tile(*key)
-                tiles[key] = array.array('f', gzip.decompress(raw)) if raw else None
-            tile = tiles[key]
-            if tile is None:
-                return None
-            v = tile[(size - 1 - int(row % size)) * size + int(col % size)]
-            return v if v > -1000 else None
+        height_at = self.grid_reader(self.terrain_tile)
 
         # Average a few samples per grid cell, so single ditches or walls do not cause spikes
         step = (box['north'] - box['south']) / n * 111000 / 3
@@ -320,16 +399,17 @@ TILE_NAME = re.compile(r'_(\d{3})_(\d{4})_1_')
 
 
 class BadenWuerttemberg(Provider):
-    """LGL Baden-Württemberg Open GeoData: LoD2 buildings and DGM1 terrain, zipped in 2 km tiles.
+    """LGL Baden-Württemberg Open GeoData: LoD2 buildings, DGM1 terrain, nDOM1 heights above ground.
 
-    Tiles start at odd eastings (km) and even northings. A DGM1 zip holds up to four 1 km files,
-    as XYZ text (x y z per 1 m cell, centers at .5) or as GeoTIFF.
+    All zipped in 2 km tiles starting at odd eastings (km) and even northings. A DGM1 or nDOM1 zip
+    holds up to four 1 km files, as XYZ text (x y z per 1 m cell, centers at .5) or as GeoTIFF.
     """
     attribution = 'Datenquelle: LGL, www.lgl-bw.de (dl-de/by-2-0)'
     area = {'south': 47.5, 'west': 7.4, 'north': 49.8, 'east': 10.6}
     host = 'https://opengeodata.lgl-bw.de/data'
     buildings_km, buildings_east0 = 2, 1
     terrain_km, terrain_east0 = 2, 1
+    has_canopy = True
 
     def building_tile(self, e, n):
         def convert(data):
@@ -341,7 +421,8 @@ class BadenWuerttemberg(Provider):
 
         return cached_tile(f'bw-lod2-{e}_{n}.json.gz', [f'{self.host}/lod2/LoD2_32_{e}_{n}_2_bw.zip'], convert)
 
-    def terrain_tile(self, e, n):
+    def zipped_grid(self, name, url, e, n):
+        """2 km grid tile from a zip of 1 km XYZ or GeoTIFF files, cached as gzipped float32."""
         def convert(data):
             grid = array.array('f', [NO_DATA]) * (2000 * 2000)
             e0, n0, found = e * 1000, n * 1000, False
@@ -352,10 +433,10 @@ class BadenWuerttemberg(Provider):
                     grid[(1999 - row) * 2000 + col] = z
 
             with zipfile.ZipFile(io.BytesIO(data)) as z:
-                for name in z.namelist():
-                    lower = name.lower()
+                for member in z.namelist():
+                    lower = member.lower()
                     if lower.endswith('.xyz') or lower.endswith('.txt'):
-                        for line in z.read(name).splitlines():
+                        for line in z.read(member).splitlines():
                             try:
                                 x, y, h = map(float, line.split()[:3])
                             except ValueError:  # header or empty line
@@ -363,10 +444,10 @@ class BadenWuerttemberg(Provider):
                             put(x, y, h)
                         found = True
                     elif lower.endswith(('.tif', '.tiff')):
-                        match = TILE_NAME.search(name)
-                        width, height, values = parse_geotiff_float(z.read(name))
+                        match = TILE_NAME.search(member)
+                        width, height, values = parse_geotiff_float(z.read(member))
                         if not match or (width, height) != (1000, 1000):
-                            raise ValueError('unexpected DGM1 GeoTIFF: ' + name)
+                            raise ValueError('unexpected GeoTIFF: ' + member)
                         dx, dy = int(match.group(1)) * 1000 - e0, int(match.group(2)) * 1000 - n0
                         if dx not in (0, 1000) or dy not in (0, 1000):
                             continue
@@ -375,10 +456,17 @@ class BadenWuerttemberg(Provider):
                             grid[start:start + 1000] = values[r * 1000:(r + 1) * 1000]
                         found = True
             if not found:
-                raise ValueError('no terrain in DGM1 zip')
+                raise ValueError('no grid data in ' + url)
             return gzip.compress(grid.tobytes(), 4)
 
-        return cached_tile(f'bw-dgm1-{e}_{n}.f32.gz', [f'{self.host}/dgm/dgm1_32_{e}_{n}_2_bw.zip'], convert)
+        return cached_tile(name, [url], convert)
+
+    def terrain_tile(self, e, n):
+        return self.zipped_grid(f'bw-dgm1-{e}_{n}.f32.gz', f'{self.host}/dgm/dgm1_32_{e}_{n}_2_bw.zip', e, n)
+
+    def canopy_tile(self, e, n):
+        # nDOM1: surface model minus terrain, i.e. the height of trees and buildings above the ground
+        return self.zipped_grid(f'bw-ndom1-{e}_{n}.f32.gz', f'{self.host}/ndom1/ndom1_32_{e}_{n}_2_bw.zip', e, n)
 
 
 PROVIDERS = [Bavaria(), BadenWuerttemberg()]
@@ -412,6 +500,20 @@ def combined_terrain(box, n):
     return {'attribution': '; '.join(sources) or None, 'data': grid}
 
 
+def combined_canopy(box, n):
+    """Heights above the ground, where a provider has them (so far only Baden-Württemberg)."""
+    grid, sources = None, []
+    for provider in PROVIDERS:
+        if not provider.has_canopy or not provider.covers(box):
+            continue
+        found = provider.canopy(box, n)
+        if found is None:
+            continue
+        sources.append(provider.attribution)
+        grid = found if grid is None else [[a if a is not None else b for a, b in zip(r1, r2)] for r1, r2 in zip(grid, found)]
+    return {'attribution': '; '.join(sources) or None, 'data': grid}
+
+
 # ---------- HTTP ----------
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -420,16 +522,19 @@ class Handler(BaseHTTPRequestHandler):
             if url.path in ('/', '/index.html'):
                 with open(os.path.join(ROOT, 'index.html'), 'rb') as f:
                     return self.reply(200, f.read(), 'text/html; charset=utf-8')
-            if url.path in ('/api/buildings', '/api/terrain'):
+            if url.path in ('/api/buildings', '/api/terrain', '/api/canopy'):
                 query = parse_qs(url.query)
                 box = {k: float(query[k][0]) for k in ('south', 'west', 'north', 'east')}
                 if not (0 < box['north'] - box['south'] < MAX_SPAN and 0 < box['east'] - box['west'] < MAX_SPAN):
                     return self.reply(400, b'invalid area', 'text/plain')
                 if url.path == '/api/buildings':
                     result = combined_buildings(box)
-                else:
+                elif url.path == '/api/terrain':
                     n = max(8, min(256, int(query.get('n', ['128'])[0])))
                     result = combined_terrain(box, n)
+                else:
+                    n = max(8, min(512, int(query.get('n', ['256'])[0])))
+                    result = combined_canopy(box, n)
                 return self.reply(200, json.dumps(result, separators=(',', ':')).encode(), 'application/json')
             self.reply(404, b'not found', 'text/plain')
         except (KeyError, ValueError) as e:

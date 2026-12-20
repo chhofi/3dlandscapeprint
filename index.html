@@ -951,6 +951,7 @@
                     <div>Gebäude: <span id="sourceBuildings">© OpenStreetMap-Mitwirkende</span></div>
                     <div>Gelände: <span id="sourceTerrain">© Mapbox</span></div>
                     <div>Straßen, Flächen, Bäume: © OpenStreetMap-Mitwirkende</div>
+                    <div style="display:none">Baumhöhen: <span id="sourceCanopy"></span></div>
                 </div>
                 <div class="token-change">
                     <a href="#" id="changeToken">Mapbox Token ändern</a>
@@ -1281,6 +1282,7 @@
         let modelData = emptyData(); // rawData transformed into the model frame (see toModelCoord)
         let elevationGrid = [];
         let elevationBounds = null;  // map bounds covered by elevationGrid
+        let canopy = null;           // { grid, bounds, key }: highest point above the ground per cell (official nDOM)
         let minElev = 0, maxElev = 0;
         let generatedFiles = {};
         let scene, camera, renderer, previewGroup;
@@ -1895,6 +1897,7 @@
             loadedBounds = null;
             elevationGrid = [];
             elevationBounds = null;
+            canopy = null;
             document.getElementById('statBuildings').textContent = '—';
             document.getElementById('statElevation').textContent = '—';
             updateCounts();
@@ -2415,6 +2418,7 @@
 
         async function refreshElevation() {
             ensureDataVisible();
+            await loadOfficialCanopy();
             if (await loadOfficialElevation()) return;
             await waitForTerrainReady();
             await loadElevation();
@@ -2476,6 +2480,39 @@
             elevationBounds = bounds;
             updateElevationRange();
             return true;
+        }
+
+        // Heights of trees and forest above the ground, where the official data has them (nDOM)
+        async function loadOfficialCanopy() {
+            const bounds = getDataBounds();
+            const key = JSON.stringify(bounds);
+            if (canopy && canopy.key === key) return;
+            showLoading('Lade Baumhöhen...', 'Amtliches Oberflächenmodell');
+            const spanMeters = Math.max(bounds.north - bounds.south,
+                (bounds.east - bounds.west) * Math.cos((bounds.north + bounds.south) / 2 * Math.PI / 180)) * METERS_PER_DEG;
+            const n = Math.max(32, Math.min(512, Math.round(spanMeters / 3)));
+            const result = await fetchOfficial('canopy', bounds, { n });
+            canopy = result ? { grid: result.data, bounds, key } : null;
+            const source = document.getElementById('sourceCanopy');
+            source.parentElement.style.display = result ? '' : 'none';
+            if (result) source.textContent = result.attribution;
+        }
+
+        // Highest point above the ground (m) within `meters` of a model coordinate; null without data
+        function canopyHeightAt(lat, lng, meters) {
+            if (!canopy) return null;
+            const p = rotationDeg % 360 === 0 ? { lat, lng } : fromModelCoord({ lat, lng }, getFrame());
+            const { west, east, south, north } = canopy.bounds, n = canopy.grid.length;
+            const dLat = meters / METERS_PER_DEG, dLng = dLat / Math.cos(p.lat * Math.PI / 180);
+            const cell = (v, lo, hi) => Math.floor((v - lo) / (hi - lo) * n);
+            let best = null;
+            for (let i = Math.max(0, cell(p.lat - dLat, south, north)); i <= Math.min(n - 1, cell(p.lat + dLat, south, north)); i++) {
+                for (let j = Math.max(0, cell(p.lng - dLng, west, east)); j <= Math.min(n - 1, cell(p.lng + dLng, west, east)); j++) {
+                    const v = canopy.grid[i][j];
+                    if (v !== null && (best === null || v > best)) best = v;
+                }
+            }
+            return best;
         }
 
         // Official building -> closed triangle mesh { ground, verts, tris: [[a, b, c, isGround]], footprint, roofs, bbox }.
@@ -3444,7 +3481,16 @@
                 keys.forEach(k => grid.has(k) ? grid.get(k).push(tree) : grid.set(k, [tree]));
             };
 
-            modelData.trees.forEach(t => tryPlace(t, t));
+            // Official surface model: trees get their surveyed height, forest gaps (clearings) stay free
+            const MIN_TREE_M = 3;
+            const surveyed = (c, crown) => {
+                const h = canopyHeightAt(c.lat, c.lng, crown / 2);
+                return h === null ? null : Math.min(h, 60);
+            };
+            modelData.trees.forEach(t => {
+                const h = surveyed(t, t.crown);
+                tryPlace(t, h !== null && h >= MIN_TREE_M ? { ...t, height: h } : t);
+            });
 
             // Forests: only where the surface is green (not on roads or water)
             const forest = { crown: 8, height: 14 };
@@ -3464,7 +3510,9 @@
                         };
                         const scale = 0.85 + random() * 0.3;
                         if (!pointInRing(c.lat, c.lng, area.coords) || area.holes.some(h => pointInRing(c.lat, c.lng, h))) continue;
-                        tryPlace(c, { crown: forest.crown, height: forest.height * scale, needle });
+                        const h = surveyed(c, forest.crown);
+                        if (h !== null && h < MIN_TREE_M) continue;
+                        tryPlace(c, { crown: forest.crown, height: h ?? forest.height * scale, needle });
                     }
                 }
             }
