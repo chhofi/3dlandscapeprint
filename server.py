@@ -24,6 +24,7 @@ import os
 import re
 import ssl
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -78,6 +79,13 @@ def from_utm(east, north, zone):
 TLS = ssl.create_default_context()
 if not TLS.get_ca_certs() and os.path.exists('/etc/ssl/cert.pem'):
     TLS.load_verify_locations('/etc/ssl/cert.pem')
+if sys.platform == 'darwin':  # /etc/ssl/cert.pem lacks newer roots (e.g. Sectigo R46, used by geobasis-rlp.de)
+    try:
+        TLS.load_verify_locations(cadata=subprocess.run(
+            ['security', 'find-certificate', '-a', '-p', '/System/Library/Keychains/SystemRootCertificates.keychain'],
+            capture_output=True, text=True, timeout=30).stdout)
+    except Exception:
+        pass
 
 _locks, _locks_guard, _missing = {}, threading.Lock(), {}
 USER_AGENT = 'cityforge3d'
@@ -158,6 +166,8 @@ def cached_json(name, build, max_age=30 * 24 * 3600):
                 with open(path) as f:
                     return json.load(f)
             raise
+        if not value:  # an empty table means the listing changed or failed: build it again next time
+            return value
         os.makedirs(CACHE, exist_ok=True)
         with open(path + '.tmp', 'w') as f:
             json.dump(value, f)
@@ -856,10 +866,11 @@ class SchleswigHolstein(TileProvider):
     key, buildings_km, buildings_east0 = 'sh', 1, 0
 
     def terrain_urls(self, e, n):
+        # The feed names each tile (dgm1_32_E_N_1_sh_YEAR) without a link; the file is data/{name}.tif
         url = 'https://service.gdi-sh.de/INSPIRE_Atom/EL/'
-        files = cached_json('sh-dgm1-index.json', lambda: newest_files(
-            fetch(url + 'SH_INSPIREDOWNLOAD_AII_EL_DGM1.xml').decode('utf-8', 'replace'), r'dgm1_32_(\d+)_(\d+)_1_sh_\d{4}\.tif'))
-        return [url + 'data/' + files[f'{e}_{n}']] if f'{e}_{n}' in files else []
+        files = cached_json('sh-dgm1-tiles.json', lambda: newest_files(
+            fetch(url + 'SH_INSPIREDOWNLOAD_AII_EL_DGM1.xml').decode('utf-8', 'replace'), r'dgm1_32_(\d+)_(\d+)_1_sh_\d{4}'))
+        return [url + 'data/' + files[f'{e}_{n}'] + '.tif'] if f'{e}_{n}' in files else []
 
     def building_urls(self, e, n):
         # A missing tile comes back as a short HTML page with status 200; citygml() notices it
@@ -966,9 +977,18 @@ class Saarland(ZipProvider):
     def resolve(self, path):
         # The share link redirects to the current share token
         if time.time() - self._token[0] > 3600:
+            # Read the token from the first redirect: it points to http://, which bounces to the shop's home page
+            class NoRedirect(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self, *args):
+                    return None
+            opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=TLS), NoRedirect)
             request = urllib.request.Request('https://www.shop.lvgl.saarland.de/cloud/freiegeobasisdaten', headers={'User-Agent': USER_AGENT})
-            with urllib.request.urlopen(request, timeout=60, context=TLS) as r:
-                token = re.search(r'/s/([A-Za-z0-9]+)', r.geturl()).group(1)
+            try:
+                with opener.open(request, timeout=60) as r:
+                    location = r.geturl()
+            except urllib.error.HTTPError as e:
+                location = e.headers.get('Location', '')
+            token = re.search(r'/s/([A-Za-z0-9]+)', location).group(1)
             Saarland._token = (time.time(), token)
         return f'https://www.shop.lvgl.saarland.de/cloud/public.php/dav/files/{self._token[1]}/{path}'
 
